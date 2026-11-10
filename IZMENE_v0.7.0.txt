@@ -873,3 +873,28 @@ and every answer was lost.
   the saved report, no reboot, UFW change, apt, identify or stanctl up;
   different backend / different stanctl stop with HOW TO RESOLVE; the same
   output on the fresh path is explained.
+
+2026-11-10 — air-gapped package: temporary files off /tmp, working retry
+Why: creating the package on the GCP management VM (stanctl 1.15.0,
+backend 3.325.563-0) stopped with "no space left on device" while the disk
+had 82 GB free: stanctl writes every image as a temporary tar to $TMPDIR,
+/tmp on that VM is a 2 GB tmpfs and the genai-analytics image is larger.
+The two automatic retries then failed at once with "stanctl binary already
+exists", so the promised "already downloaded images are reused" never
+happened.
+- 'stanctl air-gapped package' runs with TMPDIR=<output dir>.stanctl-tmp
+  (beside the output directory, on the same disk, never inside the
+  package); removed after success.
+- Before every attempt the stanctl binary a failed run left in the output
+  directory is removed; exported images in <output dir>/airgapped stay and
+  are reused.
+- "no space left on device" is not retried: HOW TO RESOLVE with the free
+  space found, how to enlarge the boot disk (find the disk, gcloud compute
+  disks resize, growpart/resize2fs) and option 2 again to continue. Three
+  other failures end with the last stanctl lines and HOW TO RESOLVE
+  (registry reachable, free space, option 2 again or option 3 online).
+  Both return to the package menu as before.
+- print_steps_box: the HOW TO RESOLVE box without ending the run
+  (die_with_steps uses it).
+- Test: test-airgap-package.sh (mocked stanctl: TMPDIR beside the output,
+  retry after a dropped download, no-space stop, three failures).

@@ -127,8 +127,15 @@ trap 'operator_cancel' USR1
 die_with_steps() {
   ERROR_REPORTED=true
   local msg="$1"; shift
-  local n=1 step text cmd line
   err "$msg"
+  print_steps_box "$@"
+  declare -F progress_fail_current >/dev/null && progress_fail_current "$msg"
+  exit 1
+}
+# print_steps_box STEP... — the HOW TO RESOLVE box alone, for stops that
+# return to a menu instead of ending the run.
+print_steps_box() {
+  local n=1 step text cmd
   {
     echo ""
     echo -e "  ${BOLD}${YELLOW}┌─ HOW TO RESOLVE ────────────────────────────────────────────${RESET}"
@@ -146,8 +153,6 @@ die_with_steps() {
     echo -e "  ${BOLD}${YELLOW}└─────────────────────────────────────────────────────────────${RESET}"
     echo ""
   } | log_tee >&2
-  declare -F progress_fail_current >/dev/null && progress_fail_current "$msg"
-  exit 1
 }
 run()  {
   if [[ "$DRY_RUN" == true ]]; then
@@ -1808,6 +1813,65 @@ select_versions_upfront() {
   ok "Pinned for this run: stanctl ${STANCTL_APT_VERSION} → backend ${BACKEND_VERSION}"
 }
 
+# run_airgapped_package OUT_DIR ENV_FILE — 'stanctl air-gapped package' with
+# up to 3 attempts. Long downloads can drop ("unexpected EOF"); stanctl keeps
+# already exported images in <out_dir>/airgapped and skips them next time.
+# - stanctl writes every image as a temporary tar to $TMPDIR first. /tmp is
+#   often a small tmpfs (2 GB on the GCP management VM, smaller than single
+#   images such as genai-analytics), so TMPDIR points to a directory next to
+#   the output directory (outside it, so it never ends up in the package).
+# - A failed run leaves <out_dir>/stanctl behind and stanctl then refuses to
+#   start ("stanctl binary already exists"); it is removed before every
+#   attempt. The exported images stay.
+# - "no space left on device" is not retried: it stops with the free space
+#   found and how to enlarge the disk.
+run_airgapped_package() {
+  local out_dir="$1" env_file="$2"
+  local tmp_dir="${out_dir%/}.stanctl-tmp" out_log attempt=1 max_attempts=3 rc free
+  mkdir -p "$tmp_dir" || { err "Cannot create ${tmp_dir}."; return 1; }
+  out_log=$(mktemp)
+  while (( attempt <= max_attempts )); do
+    rm -f "${out_dir}/stanctl"
+    rm -rf "${tmp_dir:?}"/*
+    rc=0
+    TMPDIR="$tmp_dir" stanctl air-gapped package --env-file "$env_file" --output-dir "$out_dir" 2>&1 | tee "$out_log" || rc=${PIPESTATUS[0]}
+    if (( rc == 0 )); then
+      rm -rf "$tmp_dir" "$out_log"
+      return 0
+    fi
+    if grep -qi 'no space left on device' "$out_log"; then
+      rm -rf "${tmp_dir:?}"/*
+      free=$(df -Ph "$out_dir" 2>/dev/null | awk 'NR==2 {print $4 " free (disk " $2 ")"}')
+      err "'stanctl air-gapped package' stopped: the disk is full (\"no space left on device\")."
+      print_steps_box \
+        "*Found: ${out_dir} (images and the temporary files of stanctl) has ${free:-an unknown amount free}; the images exported so far are kept." \
+        "*Why it stops: the package for this backend needs more space than this disk has; retrying would fail the same way." \
+        "*Fix: enlarge this VM's boot disk, e.g. to 200 GB (online, nothing is lost)." \
+        "Find the boot disk name of this VM:|gcloud compute instances describe \$(hostname) --zone=<zone> --format='value(disks[0].source.basename())'" \
+        "Resize (from any machine with gcloud):|gcloud compute disks resize <disk-name> --size=200GB --zone=<zone>" \
+        "Grow the partition and file system on this VM:|sudo growpart /dev/sda 1 && sudo resize2fs /dev/sda1 && df -h ${out_dir}" \
+        "Or free space / pick a directory on a larger disk (keep ${out_dir}/airgapped to reuse the images already exported)." \
+        "Then choose option 2 again in the menu below; it continues from the images already exported."
+      rm -f "$out_log"
+      return 1
+    fi
+    if (( attempt < max_attempts )); then
+      warn "'stanctl air-gapped package' failed (attempt ${attempt}/${max_attempts}). Retrying in 30 s; already exported images are reused."
+      sleep "${AIRGAP_RETRY_DELAY:-30}"
+    fi
+    (( attempt++ ))
+  done
+  err "'stanctl air-gapped package' failed ${max_attempts} times; its last output:"
+  tail -n 5 "$out_log" | sed 's/^/    /' >&2
+  print_steps_box \
+    "*Found: stanctl exited with an error 3 times (last lines above); the images exported so far stay in ${out_dir}/airgapped." \
+    "Check that this machine still reaches the Instana registry:|curl -sS -o /dev/null -w '%{http_code}\\n' https://artifact-public.instana.io/" \
+    "Check free space where the package is created:|df -h ${out_dir}" \
+    "Choose option 2 again in the menu below; it continues from the images already exported. Option 3 switches to an online installation."
+  rm -f "$out_log"
+  return 1
+}
+
 build_airgapped_package_locally() {
   local out_dir free_gb tmp_env tmp_auth os_id
   os_id=$(. /etc/os-release 2>/dev/null && printf '%s %s' "${ID:-}" "${ID_LIKE:-}")
@@ -1860,26 +1924,10 @@ build_airgapped_package_locally() {
   printf 'STANCTL_DOWNLOAD_KEY=%s\nSTANCTL_SALES_KEY=%s\nSTANCTL_INSTANA_VERSION=%s\n' "$DOWNLOAD_KEY" "$SALES_KEY" "$BACKEND_VERSION" > "$tmp_env"
   log "Creating the air-gapped package in ${out_dir}: stanctl ${STANCTL_CLI_VERSION} → backend ${BACKEND_VERSION}."
   log "This downloads several tens of GB; do not interrupt it."
-  # Long downloads can drop ("unexpected EOF"). stanctl keeps already exported
-  # images in <out_dir>/airgapped/docker and skips them on the next run, so a
-  # retry only fetches what is missing.
-  local attempt=1 max_attempts=3 packaged=false
-  while (( attempt <= max_attempts )); do
-    if stanctl air-gapped package --env-file "$tmp_env" --output-dir "$out_dir"; then
-      packaged=true
-      break
-    fi
-    if (( attempt < max_attempts )); then
-      warn "'stanctl air-gapped package' failed (attempt ${attempt}/${max_attempts}). Retrying in 30 s; already downloaded images are reused."
-      sleep 30
-    fi
-    (( attempt++ ))
-  done
+  local packaged=true
+  run_airgapped_package "$out_dir" "$tmp_env" || packaged=false
   rm -f "$tmp_env"
-  if [[ "$packaged" != true ]]; then
-    err "'stanctl air-gapped package' failed ${max_attempts} times; see its output above. Choosing option 2 again resumes from the images already downloaded."
-    return 1
-  fi
+  [[ "$packaged" == true ]] || return 1
   AIRGAP_ARCHIVE="${out_dir}/instana-airgapped.tar.gz"
   [[ -f "$AIRGAP_ARCHIVE" ]] || { err "Expected ${AIRGAP_ARCHIVE} was not produced."; return 1; }
   ok "Package created: ${AIRGAP_ARCHIVE}"
