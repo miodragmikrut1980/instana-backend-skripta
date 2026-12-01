@@ -41,7 +41,7 @@ cp -R "$(dirname "$0")"/*.sh "$(dirname "$0")"/providers "$TEST_DIR/"
   [[ "$(get_state stanctl_apt_version)" == 1.15.2 ]]
   [[ "$(get_state stanctl_cli_version)" == 1.15.2 ]]
   [[ "$(get_state backend_version)" == 3.321.456-0 ]]
-  grep -q 'stanctl versions identify --quiet' calls
+  grep -q 'stanctl versions identify --env-file /root/.stanctl-version.env --quiet' calls
 
   upload_stanctl_env() { :; }
   run_stanctl_up_single_node node0 zone-a project-a

@@ -15,3 +15,5 @@
 screen-*.log
 CLAUDE.local.md
 .claude/
+# Config files exported by the installer or config-generator.html may hold keys.
+instana-config*.json

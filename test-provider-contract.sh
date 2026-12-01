@@ -92,7 +92,7 @@ cp -R "$(dirname "$0")"/*.sh "$(dirname "$0")"/providers "$TEST_DIR/"
   export SSH_PORT=2222
   DRY_RUN=true
   ufw=$(configure_ufw_single_node vm z p 2>&1)
-  [[ "$ufw" == *"ufw allow 22/tcp"* && "$ufw" != *2222* ]] || { echo "FAIL: GCP UFW SSH port: $ufw" >&2; exit 1; }
+  [[ "$ufw" == *"echo 22;"* && "$ufw" != *2222* ]] || { echo "FAIL: GCP UFW SSH port: $ufw" >&2; exit 1; }
 )
 # A stop says --resume only when something was created.
 (

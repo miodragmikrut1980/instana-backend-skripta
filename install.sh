@@ -839,6 +839,15 @@ mark_stopped() {
 
 # The outer terminal's line for a finished screen session: the stop reason
 # written by the inner run, or empty when it really completed.
+# screen_session_alive NAME — 0 when screen still lists session NAME (attached
+# or detached). screen -ls exits non-zero even when it lists sessions, so its
+# output is read first and checked separately.
+screen_session_alive() {
+  local sessions
+  sessions=$(screen -ls 2>/dev/null || true)
+  grep -Eq "[0-9]+\.${1}[[:space:]]" <<< "$sessions"
+}
+
 screen_stop_reason() {
   local f="${1}.stopped" r=""
   [[ -f "$f" ]] && { r=$(head -1 "$f"); rm -f "$f"; }
@@ -904,6 +913,17 @@ validate_secret() {
   local value="$1" label="$2"
   [[ -n "$value" ]] || { err "${label} is required."; return 1; }
   [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || { err "${label} must not contain line breaks."; return 1; }
+  # Instana keys are plain tokens. They end up in env files, a netrc and a curl
+  # config; a space, quote, backslash, '$' or backtick there would change what
+  # those files mean (a copy-paste slip, never part of a real key). The value
+  # itself is never printed.
+  case "$label" in
+    *key|*Key)
+      if [[ "$value" =~ [[:space:]\"\'\\\$\`] ]] || [[ "$value" =~ [[:cntrl:]] ]]; then
+        err "${label} contains a space, quote, backslash, '\$' or backtick. Instana keys never do; copy the key again (without surrounding quotes or spaces)."
+        return 1
+      fi ;;
+  esac
 }
 
 validate_tenant_unit_name() {
@@ -1583,7 +1603,8 @@ configure_local_instana_repository() {
   # breaks every later 'apt-get update' on this machine.
   # chmod 644: gpg may create the keyring as 0600 and APT verifies signatures as
   # the unprivileged _apt user, which then fails with "Permission denied".
-  if ! curl -fsS -u "_:${DOWNLOAD_KEY}" "$INSTANA_KEYRING_URL" | sudo gpg --dearmor --yes -o /usr/share/keyrings/instana-archive-keyring.gpg ||
+  # The key goes to curl on stdin (-K -), never on the command line (ps).
+  if ! printf 'user = "_:%s"\n' "$DOWNLOAD_KEY" | curl -fsS -K - "$INSTANA_KEYRING_URL" | sudo gpg --dearmor --yes -o /usr/share/keyrings/instana-archive-keyring.gpg ||
      ! sudo chmod 644 /usr/share/keyrings/instana-archive-keyring.gpg; then
     sudo rm -f /usr/share/keyrings/instana-archive-keyring.gpg /etc/apt/sources.list.d/instana-product.list
     err "Could not download the Instana repository key; check the download key."
@@ -2862,7 +2883,7 @@ install_stanctl() {
   # stderr is kept for the stop message (the key is never in it).
   local identify_rc=0
   raw_backends=$(remote_exec "$vm_name" "$zone" "$project" \
-    "set -a; . /root/.stanctl-version.env; set +a; trap 'rm -f /root/.stanctl-version.env' EXIT; stanctl versions identify --quiet 2>&1") || identify_rc=$?
+    "trap 'rm -f /root/.stanctl-version.env' EXIT; stanctl versions identify --env-file /root/.stanctl-version.env --quiet 2>&1") || identify_rc=$?
   if (( identify_rc != 0 )); then
     save_state stanctl_identify_failed "$STANCTL_APT_VERSION"
     stanctl_identify_stop vm "$(stanctl_error_line "$raw_backends")" "$vm_name"
@@ -2897,12 +2918,20 @@ install_stanctl() {
   ok "Exact stanctl and compatible backend versions selected on ${vm_name}."
 }
 
+# ufw_allow_ssh_cmd — remote command that opens SSH before UFW is enabled: the
+# port the installer connects to AND every port sshd itself listens on. Behind
+# NAT or a port forward (connect to :2222, sshd listens on :22) opening only the
+# connect port would lock the operator out once UFW is enabled.
+ufw_allow_ssh_cmd() {
+  printf '%s' "ports=\$( { echo $(provider_ssh_port); sshd -T 2>/dev/null | awk '\$1==\"port\"{print \$2}'; ss -Htlnp 2>/dev/null | awk '/\"sshd\"/{n=split(\$4,a,\":\"); print a[n]}'; } | grep -E '^[0-9]+\$' | sort -un); for p in \$ports; do ufw allow \"\$p\"/tcp >/dev/null && echo \"UFW: SSH port \$p/tcp open\"; done"
+}
+
 configure_ufw_single_node() {
   # From docs (Firewall rules — Ubuntu host, single-node):
   local vm_name="$1" zone="$2" project="$3"
   log "Configuring UFW firewall on ${vm_name} (from documentation)..."
 
-  remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow $(provider_ssh_port)/tcp"
+  remote_exec_dry "$vm_name" "$zone" "$project" "$(ufw_allow_ssh_cmd)"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 80/tcp"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 443/tcp"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 8443/tcp"
@@ -2920,7 +2949,7 @@ configure_ufw_multi_node() {
   local vm_name="$1" zone="$2" project="$3" node0_ip="$4" node1_ip="$5" node2_ip="$6"
   log "Configuring UFW firewall on ${vm_name} (multi-node rules from documentation)..."
 
-  remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow $(provider_ssh_port)/tcp"
+  remote_exec_dry "$vm_name" "$zone" "$project" "$(ufw_allow_ssh_cmd)"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 80/tcp"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 443/tcp"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 8443/tcp"
@@ -3056,9 +3085,21 @@ stanctl_up_remote_cmd() {
 # cluster: Instana that came up anyway continues; anything else stops with
 # HOW TO RESOLVE.
 PHASE11_NOTE=""
+# require_backend_version NODE ZONE PROJECT — runs in the main shell before the
+# stanctl up command is built: stanctl_version_flag runs inside $(...), where a
+# stop would only end that subshell and stanctl up would start unpinned.
+require_backend_version() {
+  [[ "$INSTALL_MODE" == "air-gapped" || -n "$BACKEND_VERSION" ]] && return 0
+  BACKEND_VERSION=$(get_state backend_version)
+  [[ -n "$BACKEND_VERSION" ]] && { log "Backend version from the state file: ${BACKEND_VERSION}"; return 0; }
+  die_with_steps "No Instana backend version is selected for ${1}, and ${STATE_FILE} records none; stanctl up is not started without an exact version (it would install whatever is newest)." \
+    "Run the installer again with --resume; the stanctl phase then lists the backend versions stanctl offers and asks for one (nothing that is already set up is repeated):|./install.sh --resume"
+}
+
 run_stanctl_up() {
   local node="$1" zone="$2" project="$3" tls_flags="$4" nodes="$5" rc=0 started=$SECONDS cmd
   check_stanctl_timeout
+  require_backend_version "$node" "$zone" "$project"
   cmd=$(stanctl_up_remote_cmd "$tls_flags")
   [[ "$DRY_RUN" == true ]] || save_state stanctl_up_status running
   phase_detail active "stanctl up waits up to $(stanctl_timeout_text) for the cluster (plan value STANCTL_UP_TIMEOUT; INSTANA_STANCTL_TIMEOUT overrides it)."
@@ -3432,7 +3473,10 @@ print_final_report() {
   [[ -n "${CONFIRMED_UI_IP:-}" ]] && external_ip="$CONFIRMED_UI_IP"
   FINAL_UI_IP="$external_ip"
   # The same report is written to REPORT_FILE so it survives the end of a
-  # screen session and can be re-read later (./install.sh --report).
+  # screen session and can be re-read later (./install.sh --report). A dry run
+  # writes nothing there: the file may hold the report of a real deployment.
+  local report_out="$REPORT_FILE"
+  [[ "$DRY_RUN" != true ]] || report_out=/dev/null
   {
     echo "Instana installation report — $(date '+%Y-%m-%d %H:%M')"
     echo "  Instana UI URL:  https://${UNIT_NAME}-${TENANT_NAME}.${BASE_DOMAIN}"
@@ -3450,8 +3494,7 @@ print_final_report() {
     echo "  Kubernetes checks on the VM: sudo kubectl get nodes; sudo kubectl get pods -A"
     if [[ "$(provider_name)" == ssh ]]; then echo "  Forget this deployment (local state only; the hosts are not changed): ./install.sh --destroy"
     else echo "  Destroy: ./install.sh --destroy"; fi
-  } > "$REPORT_FILE" 2>/dev/null || true
-  [[ "$DRY_RUN" != true ]] || rm -f "$REPORT_FILE"
+  } > "$report_out" 2>/dev/null || true
 }
 
 # print_final_summary — the result, printed once and last: after the phase
@@ -3504,7 +3547,11 @@ print_final_summary() {
   else
     echo -e "  To destroy all resources: ${CYAN}./install.sh --destroy${RESET}"
   fi
-  echo -e "  Show this report again:   ${CYAN}./install.sh --report${RESET}   (saved in ${REPORT_FILE})"
+  if [[ "$DRY_RUN" == true ]]; then
+    echo -e "  Dry run: this report is not saved; ${REPORT_FILE} was left unchanged."
+  else
+    echo -e "  Show this report again:   ${CYAN}./install.sh --report${RESET}   (saved in ${REPORT_FILE})"
+  fi
   echo ""
   # Inside a screen session the window closes when the installer ends and the
   # report would vanish with it: hold here until the operator has read it.
@@ -3850,6 +3897,17 @@ ensure_detachable_session() {
       local marker="${logf%.log}.exit"
       INSTANA_EXIT_MARKER="$marker" screen -c "$rcfile" -S "$name" bash -c 'exec bash "$0" "$@"' "${SCRIPT_DIR}/install.sh" "$@" || rc=$?
       rm -f "$rcfile"
+      # Detached (Ctrl+A D, or a lost connection): screen returns while the
+      # installer keeps running inside it. That is not an error.
+      if [[ ! -e "$marker" ]] && screen_session_alive "$name"; then
+        echo "" >&2
+        ok "Detached from screen session ${name}; the installer keeps running inside it."
+        echo "  Reattach:          screen -d -r ${name}" >&2
+        echo "  Running sessions:  screen -ls" >&2
+        echo "  Output so far:     ${logf}" >&2
+        echo "" >&2
+        exit 0
+      fi
       local inner_rc; inner_rc=$(cat "$marker" 2>/dev/null || echo unknown); rm -f "$marker"
       local stop_reason; stop_reason=$(screen_stop_reason "$marker")
       if [[ "$inner_rc" != 0 && -n "$stop_reason" ]]; then

@@ -7,12 +7,17 @@ TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/bin"
 
-# Every call is logged; "describe" succeeds unless the resource name contains "gone".
+# Every call is logged; "describe" succeeds unless the resource name contains
+# "gone" (gcloud's not-found message) or "noauth" (an expired login); a delete
+# of a resource named "*stuck*" fails.
 cat > "$TEST_ROOT/bin/gcloud" <<'GCLOUD'
 #!/usr/bin/env bash
 echo "$*" >> "$GCLOUD_LOG"
 case "$*" in
-  *describe*gone*) exit 1 ;;
+  *describe*gone*) echo "ERROR: (gcloud.compute.disks.describe) Could not fetch resource:" >&2
+                   echo " - The resource 'projects/p/zones/z/disks/gone-disk' was not found" >&2; exit 1 ;;
+  *describe*noauth*) echo "ERROR: (gcloud.compute.instances.describe) There was a problem refreshing your current auth tokens: Reauthentication failed." >&2; exit 1 ;;
+  *delete*stuck*) echo "ERROR: (gcloud.compute.disks.delete) The disk resource is already being used" >&2; exit 1 ;;
   *) exit 0 ;;
 esac
 GCLOUD
@@ -49,7 +54,7 @@ compute firewall-rules delete lab-node-a-ssh --project=test-project --quiet
 compute firewall-rules delete instana-allow-ssh --project=test-project --quiet
 compute firewall-rules delete instana-allow-internal --project=test-project --quiet
 EXPECTED
-grep -qx 'compute disks describe gone-disk --project=test-project --zone=us-central1-a' "$d/gcloud.log"
+grep -qx 'compute disks describe gone-disk --project=test-project --zone=us-central1-a --format=value(name)' "$d/gcloud.log"
 grep -q 'Disk gone-disk not found' "$d/output.txt"
 grep -q 'Deleted 6 resource(s); 1 recorded resource(s) no longer existed.' "$d/output.txt"
 if [[ -e "$d/.install-state.json" ]]; then echo "FAIL: state file kept after destroy" >&2; exit 1; fi
@@ -142,3 +147,22 @@ if grep -q "Type 'DELETE" "$d/output.txt"; then echo "FAIL: preview asked for th
 if grep -q ' delete ' "$d/gcloud.log"; then echo "FAIL: preview deleted" >&2; exit 1; fi
 echo 'PASS: destroy preview runs without the DELETE phrase'
 
+
+# 10. gcloud cannot answer (expired login) or a delete fails: the resource is
+# reported, the rest is still deleted, and the state file is KEPT (exit 1).
+AUTH_STATE='{"gcp_project":"test-project","gcp_zone":"us-central1-a",
+"vm_noauth-vm":"created","vm_node-a":"created","disk_stuck-disk":"created","disk_gone-disk":"created"}'
+if run_destroy auth_error "$AUTH_STATE" 'DELETE test-project/us-central1-a'; then
+  echo "FAIL: destroy with a gcloud error exited 0" >&2; exit 1
+fi
+d="$TEST_ROOT/auth_error"
+test -f "$d/.install-state.json" || { echo "FAIL: state file removed although resources are unknown" >&2; exit 1; }
+grep -q 'Could not check VM noauth-vm: .*Reauthentication failed' "$d/output.txt"
+grep -q 'Disk stuck-disk was NOT deleted' "$d/output.txt"
+grep -q '2 recorded resource(s) could not be checked or deleted' "$d/output.txt"
+grep -q 'The state file was kept' "$d/output.txt"
+grep -q 'gcloud auth login' "$d/output.txt"
+grep -q './install.sh --destroy' "$d/output.txt"
+grep -qx 'compute instances delete node-a --project=test-project --zone=us-central1-a --quiet' "$d/gcloud.log"
+if grep -q 'noauth-vm.*not found\|State file removed' "$d/output.txt"; then echo "FAIL: unknown resource treated as gone" >&2; exit 1; fi
+echo 'PASS: a gcloud error is not "not found"; the state file is kept and the fix is shown'

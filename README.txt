@@ -303,7 +303,7 @@ Single-node kernel skip jos ostaje iz working kopije i nije genericki
 installer za novu single VM.
 Stari v0.2.2 tekst opisuje prethodni release, ovaj README ima prednost.
 
-Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, test-resume-vm-state.sh, config persistence tests,
+Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, test-resume-vm-state.sh, test-security-fixes.sh, config persistence tests,
 test-input-reask.sh (ponovno pitanje umesto prekida), test-config-file.sh (ulazni JSON fajl,
 primeri u examples/).
 Stvarni GCP deploy NIJE testiran. IBM docs PDF145–154 i169–172;

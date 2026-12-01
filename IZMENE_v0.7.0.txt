@@ -916,3 +916,40 @@ deleted.
   deployment (reported 2026-12-01).
 - Tests: test-resume-vm-state.sh (stopped VM, changed type, running VM);
   test-destroy.sh asserts the preview never reports a resource as deleted.
+
+2026-12-01 — security review, first batch (high findings)
+Why: a review of secrets, command injection, destructive paths and edge cases
+found six serious problems; they are fixed here, each with a test.
+- --destroy: only gcloud's own "not found" counts as gone. Any other gcloud
+  error (expired login, wrong account, missing permission, no network) or a
+  failed delete is listed; the state file is KEPT and HOW TO RESOLVE shows
+  gcloud auth login / gcloud config list / the roles needed, then
+  ./install.sh --destroy again (exit 1). Before, such errors were reported
+  as "not found" and the state file was removed, leaving billed VMs behind
+  with no record.
+- --dry-run no longer writes or deletes .install-report.txt (it removed the
+  report of a real deployment); the dry-run summary says the report is not
+  saved.
+- stanctl up is never started without an exact backend version: the check
+  now runs in the main shell before the command is built (the old one ran
+  inside $(...) and could not stop the run). Three-node online --resume
+  restores the version from the state file; without one the stanctl step
+  runs again and asks; otherwise HOW TO RESOLVE.
+- Detaching from screen (Ctrl+A D) is reported as detached, with the
+  reattach command, instead of a false "[ERROR] ... exit code unknown".
+- UFW: before UFW is enabled, SSH is opened on the connect port AND on every
+  port sshd listens on (sshd -T, ss), so hosts behind NAT or a port forward
+  are not locked out. The host-changes list in the plan says all other
+  incoming connections are blocked.
+- Instana keys (download, agent, sales) with a space, quote, backslash, '$'
+  or backtick are refused at input and in --config / environment values
+  (they would change the env files, netrc and curl config; the value is
+  never printed). The admin password is unchanged (any character).
+- The download key is no longer on a command line (curl -u, visible in ps):
+  curl reads it from stdin. On the VM the key file is read with
+  stanctl versions identify --env-file instead of being sourced as shell
+  code by root.
+- .gitignore: instana-config*.json (exported configs may hold keys).
+- Tests: test-security-fixes.sh (keys, no key on a command line, dry-run
+  report, backend version guard, UFW SSH ports); test-destroy.sh (gcloud
+  error keeps the state file); test-start-flow.sh (screen detach).

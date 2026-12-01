@@ -77,7 +77,10 @@ resume_install_stanctl() {
   if [[ "$INSTALL_MODE" == air-gapped ]]; then
     # Resume-aware on its own: verifies a recorded import, reuses a matching copy.
     install_stanctl_airgapped "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT"
-  elif [[ "$RESUME" == true && "$(get_state step_stanctl_installed)" == completed ]]; then
+  elif [[ "$RESUME" == true && "$(get_state step_stanctl_installed)" == completed && -n "$(get_state backend_version)" ]]; then
+    # The pinned backend comes back from state; without it the step runs again
+    # (install_stanctl re-checks the package and asks for the version).
+    BACKEND_VERSION=$(get_state backend_version)
     remote_exec "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" 'set -e; command -v stanctl >/dev/null; st=$(dpkg-query -W -f="\${Status}" stanctl); echo "stanctl $(stanctl --version 2>/dev/null | head -1): package status \"$st\""; echo "$st" | grep -q "ok installed"'
   else
     add_instana_repository "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT"

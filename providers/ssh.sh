@@ -1454,7 +1454,7 @@ ssh_network_report() {
 
 prov_ssh_host_changes() {
   echo "kernel settings (sysctl, Transparent Huge Pages off via GRUB) and a REBOOT of each host, one at a time"
-  echo "Ubuntu firewall (UFW) enabled: SSH port ${SSH_PORT}, 80, 443, 8443 and the cluster networks open"
+  echo "Ubuntu firewall (UFW) enabled: SSH (port ${SSH_PORT} and every port sshd listens on), 80, 443, 8443 and the cluster networks open; ALL OTHER incoming connections are blocked, so other services on these hosts become unreachable from outside"
   echo "the chosen blank data disks formatted ext4 and mounted under /mnt/instana/stanctl (non-blank disks stop the run)"
   [[ "${TOPOLOGY:-}" != three-node ]] || echo "root SSH key from node 0 to all nodes and 'PermitRootLogin prohibit-password' (sshd drop-in)"
   echo "Instana package repository, stanctl and Kubernetes (k3s) installed"

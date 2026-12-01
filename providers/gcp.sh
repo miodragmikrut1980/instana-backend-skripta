@@ -994,50 +994,39 @@ gcp_delete_existing() {
     run "$@"
   else
     log "Deleting ${label}: ${name}..."
-    run "$@"
-    ok "${label^} ${name} deleted."
+    if run "$@"; then
+      ok "${label^} ${name} deleted."
+    else
+      err "${label^} ${name} was NOT deleted (gcloud failed; its message is above)."
+      DESTROY_FAILED+=("${label} ${name}"); return 0
+    fi
   fi
   (( DELETED++ )) || true
 }
 
-gcp_destroy_vm() {
-  local name="$1"
-  if gcloud compute instances describe "$name" \
-      --project="$DESTROY_SCOPE" --zone="$DESTROY_LOCATION" &>/dev/null 2>&1; then
-    gcp_delete_existing "VM" "$name" gcloud compute instances delete "$name" \
-      --project="$DESTROY_SCOPE" \
-      --zone="$DESTROY_LOCATION" \
-      --quiet
+# gcp_destroy_one KIND LABEL NAME — KIND is instances, disks or firewall-rules.
+# Only gcloud's own "not found" counts as gone. Any other error (expired login,
+# wrong account, missing permission, no network) leaves the resource unknown:
+# it is reported and the state file is kept, so nothing is forgotten.
+gcp_destroy_one() {
+  local kind="$1" label="$2" name="$3" out rc=0
+  local -a where=(--project="$DESTROY_SCOPE")
+  [[ "$kind" == firewall-rules ]] || where+=(--zone="$DESTROY_LOCATION")
+  out=$(gcloud compute "$kind" describe "$name" "${where[@]}" --format='value(name)' 2>&1 >/dev/null) || rc=$?
+  if (( rc == 0 )); then
+    gcp_delete_existing "$label" "$name" gcloud compute "$kind" delete "$name" "${where[@]}" --quiet
+  elif [[ "$out" == *"was not found"* || "$out" == *"notFound"* ]]; then
+    warn "${label^} ${name} not found — skipping."; (( MISSING++ )) || true
   else
-    warn "VM ${name} not found — skipping."; (( MISSING++ )) || true
+    err "Could not check ${label} ${name}: $(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -1)"
+    DESTROY_FAILED+=("${label} ${name}")
   fi
 }
 
+gcp_destroy_vm()       { gcp_destroy_one instances "VM" "$1"; }
 # Disks are deleted after the VMs, which detaches them.
-gcp_destroy_disk() {
-  local name="$1"
-  if gcloud compute disks describe "$name" \
-      --project="$DESTROY_SCOPE" --zone="$DESTROY_LOCATION" &>/dev/null 2>&1; then
-    gcp_delete_existing "disk" "$name" gcloud compute disks delete "$name" \
-      --project="$DESTROY_SCOPE" \
-      --zone="$DESTROY_LOCATION" \
-      --quiet
-  else
-    warn "Disk ${name} not found — skipping."; (( MISSING++ )) || true
-  fi
-}
-
-gcp_destroy_firewall() {
-  local name="$1"
-  if gcloud compute firewall-rules describe "$name" \
-      --project="$DESTROY_SCOPE" &>/dev/null 2>&1; then
-    gcp_delete_existing "firewall rule" "$name" gcloud compute firewall-rules delete "$name" \
-      --project="$DESTROY_SCOPE" \
-      --quiet
-  else
-    warn "Firewall rule ${name} not found — skipping."; (( MISSING++ )) || true
-  fi
-}
+gcp_destroy_disk()     { gcp_destroy_one disks "disk" "$1"; }
+gcp_destroy_firewall() { gcp_destroy_one firewall-rules "firewall rule" "$1"; }
 
 # prov_gcp_destroy_from_state — deletes the VMs, then the disks, then the
 # firewall rules recorded in the state file; counts DELETED and MISSING.

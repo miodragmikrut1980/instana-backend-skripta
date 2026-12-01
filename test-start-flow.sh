@@ -11,8 +11,22 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/bin"
 printf '#!/usr/bin/env bash\ncase "$*" in *"auth list"*) echo t@example.com ;; esac\nexit 0\n' > "$TEST_ROOT/bin/gcloud"
 printf '#!/usr/bin/env bash\necho 203.0.113.10\n' > "$TEST_ROOT/bin/curl"
-# A fake screen records how it was started and does not start anything.
-printf '#!/usr/bin/env bash\nif [[ "$1" == -ls ]]; then [[ -f "%s/sessions" ]] && printf "\\t12345.instana-101532\\t(Detached)\\n"; exit 1; fi\necho "SCREEN-ARGS: $*" >> "%s/screen.log"\nexit 0\n' "$TEST_ROOT" "$TEST_ROOT" > "$TEST_ROOT/bin/screen"
+# A fake screen records how it was started and does not start anything. With
+# $TEST_ROOT/detach-mode present a launch behaves like Ctrl+A D: screen returns, no
+# exit marker, and the session stays listed by screen -ls.
+cat > "$TEST_ROOT/bin/screen" <<FAKE
+#!/usr/bin/env bash
+if [[ "\$1" == -ls ]]; then
+  [[ -f "$TEST_ROOT/sessions" ]] && printf "\\t12345.instana-101532\\t(Detached)\\n"
+  [[ -f "$TEST_ROOT/live" ]] && cat "$TEST_ROOT/live"
+  exit 1
+fi
+echo "SCREEN-ARGS: \$*" >> "$TEST_ROOT/screen.log"
+if [[ -f "$TEST_ROOT/detach-mode" ]]; then
+  while (( \$# )); do [[ "\$1" == -S ]] && printf '\\t4242.%s\\t(Detached)\\n' "\$2" > "$TEST_ROOT/live"; shift; done
+fi
+exit 0
+FAKE
 chmod +x "$TEST_ROOT/bin"/*
 fail() { echo "FAIL: $*" >&2; [[ -f "${OUT:-}" ]] && tail -30 "$OUT" >&2; exit 1; }
 
@@ -104,6 +118,17 @@ OUT="$CASE/out.txt"
 grep -q "An installation from this folder is running right now" "$OUT" || fail "destroy lock message"
 grep -q "Nothing was deleted." "$OUT" || fail "destroy lock: nothing deleted"
 echo "PASS: destroy refuses while an installation holds the folder lock"
+
+# 5b. Detaching from screen (Ctrl+A D) is not an error: the outer terminal says
+#     the installer keeps running and how to reattach.
+rm -f "$TEST_ROOT/screen.log" "$TEST_ROOT/live"; touch "$TEST_ROOT/detach-mode"
+pty_run detach 1 y
+rm -f "$TEST_ROOT/detach-mode" "$TEST_ROOT/live"
+grep -q "SCREEN-ARGS:" "$TEST_ROOT/screen.log" || fail "detach case: screen was not launched"
+grep -q "Detached from screen session instana-[0-9]*; the installer keeps running inside it." "$OUT" || fail "detach must be reported as detached"
+grep -q "screen -d -r instana-" "$OUT" || fail "detach must show how to reattach"
+if grep -q "exit code unknown\|ended after" "$OUT"; then fail "detach reported as an error"; fi
+echo "PASS: detaching from screen is reported as detached (installer still running), not as an error"
 
 # 6. A cancel or N at the plan inside screen is reported as such, not "Completed".
 CASE="$TEST_ROOT/marker"; mkdir -p "$CASE"; cp -R "$SRC"/*.sh "$SRC/providers" "$CASE/"

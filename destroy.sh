@@ -113,12 +113,32 @@ fi
 
 echo ""
 
-DELETED=0; MISSING=0; DESTROY_SUMMARY=""
+DELETED=0; MISSING=0; DESTROY_SUMMARY=""; DESTROY_FAILED=()
 log "Reading resources from state file..."
 provider_destroy_from_state
 
-# Remove state file
-if [[ "$DRY_RUN" != true ]]; then
+# The state file goes only when every recorded resource is deleted or really
+# gone. Anything that could not be checked or deleted keeps it, so a second
+# run (after the cause is fixed) still knows what to delete.
+if (( ${#DESTROY_FAILED[@]} > 0 )); then
+  echo ""
+  err "${#DESTROY_FAILED[@]} recorded resource(s) could not be checked or deleted:"
+  printf '         - %s\n' "${DESTROY_FAILED[@]}" | log_tee
+  {
+    echo ""
+    echo -e "${BOLD}  HOW TO RESOLVE${RESET}"
+    echo "  The state file was kept (${STATE_FILE}); nothing it records is forgotten."
+    echo "  The gcloud message for each resource is above. Usual causes and fixes:"
+    echo "    - expired or missing login:      gcloud auth login"
+    echo "    - wrong account or project:      gcloud config list   (account and project)"
+    echo "    - missing permission:            ask for roles/compute.instanceAdmin.v1 and"
+    echo "                                     roles/compute.securityAdmin on project ${DESTROY_SCOPE}"
+    echo "  Then run the same command again; resources already deleted are reported as not found:"
+    echo "      ./install.sh --destroy"
+    echo ""
+  } | log_tee
+  [[ "$DRY_RUN" == true ]] || { echo -e "  Log: ${LOG_FILE}"; exit 1; }
+elif [[ "$DRY_RUN" != true ]]; then
   rm -f "$STATE_FILE"
   ok "State file removed."
 fi
