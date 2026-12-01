@@ -69,6 +69,8 @@ d="$TEST_ROOT/dry_run"
 if grep -q ' delete ' "$d/gcloud.log"; then echo "FAIL: dry-run deleted a resource" >&2; exit 1; fi
 test "$(grep -c '\[DRY-RUN\].*delete' "$d/output.txt")" -eq 6
 grep -q 'Preview finished: 6 resource(s) would be deleted, 1 recorded resource(s) no longer exist.' "$d/output.txt"
+if grep -q 'OK.* deleted\.$' "$d/output.txt"; then echo "FAIL: preview reports a resource as deleted" >&2; exit 1; fi
+test "$(grep -c 'exists and would be deleted with:' "$d/output.txt")" -eq 6
 test -f "$d/.install-state.json"
 echo 'PASS: dry-run previews without deleting'
 

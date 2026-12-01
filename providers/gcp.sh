@@ -554,8 +554,21 @@ prov_gcp_preflight_multi() {
 prov_gcp_resume_check_vm() {
   local vm
   vm=$(gcloud compute instances describe "$1" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format=json)
-  [[ "$(jq -r .status <<< "$vm")" == RUNNING ]] || die "Existing VM must be RUNNING."
-  [[ "$(jq -r '.machineType | split("/")[-1]' <<< "$vm")" == "$MACHINE_TYPE" ]] || die "Machine type differs from your selection."
+  local status type
+  status=$(jq -r .status <<< "$vm")
+  type=$(jq -r '.machineType | split("/")[-1]' <<< "$vm")
+  [[ "$status" == RUNNING ]] || die_with_steps "VM $1 of this deployment is ${status}, not RUNNING; --resume needs it running." \
+    "*Found: gcloud reports VM $1 (project ${GCP_PROJECT}, zone ${GCP_ZONE}) with status ${status}." \
+    "*Why it stops: every resumed phase checks the VM over SSH; a stopped VM cannot be checked or changed." \
+    "Start the VM (its disks and data are kept; the external IP may change, the report shows the new one):|gcloud compute instances start $1 --project=${GCP_PROJECT} --zone=${GCP_ZONE}" \
+    "Continue where it stopped:|./install.sh --resume" \
+    "Or, if this lab is no longer needed, delete it (menu option 6):|./install.sh"
+  [[ "$type" == "$MACHINE_TYPE" ]] || die_with_steps "VM $1 has machine type ${type}, but this deployment records ${MACHINE_TYPE}." \
+    "*Found: gcloud reports VM $1 as ${type}; the saved parameters of this deployment say ${MACHINE_TYPE}." \
+    "*Why it stops: the plan and the Instana sizing were made for ${MACHINE_TYPE}; resuming on another type is not verified." \
+    "If the type was changed on purpose, change it back (the VM must be stopped for that):|gcloud compute instances stop $1 --project=${GCP_PROJECT} --zone=${GCP_ZONE} && gcloud compute instances set-machine-type $1 --machine-type=${MACHINE_TYPE} --project=${GCP_PROJECT} --zone=${GCP_ZONE} && gcloud compute instances start $1 --project=${GCP_PROJECT} --zone=${GCP_ZONE}" \
+    "Then continue:|./install.sh --resume" \
+    "Or delete this lab (menu option 6) and install again:|./install.sh"
 }
 
 check_gcp_quota() {
@@ -971,16 +984,30 @@ prov_gcp_destroy_validate_target() {
   [[ "$DESTROY_SCOPE" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || die "State file holds an invalid GCP project ID '${DESTROY_SCOPE}'."
 }
 
+# gcp_delete_existing LABEL NAME COMMAND... — deletes a resource that exists.
+# A preview (destroy --dry-run) only shows the command and says the resource
+# would be deleted; it never reports it as deleted.
+gcp_delete_existing() {
+  local label="$1" name="$2"; shift 2
+  if [[ "$DRY_RUN" == true ]]; then
+    log "${label^} ${name} exists and would be deleted with:"
+    run "$@"
+  else
+    log "Deleting ${label}: ${name}..."
+    run "$@"
+    ok "${label^} ${name} deleted."
+  fi
+  (( DELETED++ )) || true
+}
+
 gcp_destroy_vm() {
   local name="$1"
   if gcloud compute instances describe "$name" \
       --project="$DESTROY_SCOPE" --zone="$DESTROY_LOCATION" &>/dev/null 2>&1; then
-    log "Deleting VM: ${name}..."
-    run gcloud compute instances delete "$name" \
+    gcp_delete_existing "VM" "$name" gcloud compute instances delete "$name" \
       --project="$DESTROY_SCOPE" \
       --zone="$DESTROY_LOCATION" \
       --quiet
-    ok "VM ${name} deleted."; (( DELETED++ )) || true
   else
     warn "VM ${name} not found — skipping."; (( MISSING++ )) || true
   fi
@@ -991,12 +1018,10 @@ gcp_destroy_disk() {
   local name="$1"
   if gcloud compute disks describe "$name" \
       --project="$DESTROY_SCOPE" --zone="$DESTROY_LOCATION" &>/dev/null 2>&1; then
-    log "Deleting disk: ${name}..."
-    run gcloud compute disks delete "$name" \
+    gcp_delete_existing "disk" "$name" gcloud compute disks delete "$name" \
       --project="$DESTROY_SCOPE" \
       --zone="$DESTROY_LOCATION" \
       --quiet
-    ok "Disk ${name} deleted."; (( DELETED++ )) || true
   else
     warn "Disk ${name} not found — skipping."; (( MISSING++ )) || true
   fi
@@ -1006,11 +1031,9 @@ gcp_destroy_firewall() {
   local name="$1"
   if gcloud compute firewall-rules describe "$name" \
       --project="$DESTROY_SCOPE" &>/dev/null 2>&1; then
-    log "Deleting firewall rule: ${name}..."
-    run gcloud compute firewall-rules delete "$name" \
+    gcp_delete_existing "firewall rule" "$name" gcloud compute firewall-rules delete "$name" \
       --project="$DESTROY_SCOPE" \
       --quiet
-    ok "Firewall rule ${name} deleted."; (( DELETED++ )) || true
   else
     warn "Firewall rule ${name} not found — skipping."; (( MISSING++ )) || true
   fi

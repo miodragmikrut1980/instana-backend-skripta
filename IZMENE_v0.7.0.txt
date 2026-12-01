@@ -898,3 +898,21 @@ happened.
   (die_with_steps uses it).
 - Test: test-airgap-package.sh (mocked stanctl: TMPDIR beside the output,
   retry after a dropped download, no-space stop, three failures).
+
+2026-12-01 — stopped VM on resume explained; destroy preview wording
+Why: a single-node --resume of a stopped lab VM ended with a bare
+"Existing VM must be RUNNING.", and the destroy preview (menu option 5)
+printed "[OK] VM ... deleted." for every resource although nothing was
+deleted.
+- Single-node --resume, recorded VM not RUNNING: HOW TO RESOLVE with the
+  status gcloud reports, the exact "gcloud compute instances start"
+  command (disks kept, external IP may change), ./install.sh --resume, or
+  delete the lab. A changed machine type stops the same way (type found vs
+  recorded, stop / set-machine-type / start command).
+- destroy preview: each existing resource is shown as "... exists and would
+  be deleted with:" plus the command; "deleted" is printed only by a real
+  deletion. Counts and the "Preview finished" line are unchanged.
+- README: three-node air-gapped end-to-end on GCP confirmed by a real
+  deployment (reported 2026-12-01).
+- Tests: test-resume-vm-state.sh (stopped VM, changed type, running VM);
+  test-destroy.sh asserts the preview never reports a resource as deleted.

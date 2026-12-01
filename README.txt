@@ -297,13 +297,13 @@ stanctl verzija) ne radi ponovo. Pre kopiranja se trazi ~2x velicina paketa
 drugom verzijom, resume staje sa HOW TO RESOLVE.
 Three-node air-gapped sada ide istim lab tokom kao online (3x n2-standard-16,
 deployment identitet, resume; faza 6 i dalje koristi apt na nodovima);
-end-to-end na GCP jos nije potvrdjen.
+end-to-end na GCP potvrdjen stvarnim deploymentom (javljeno 01.12.2026).
 
 Single-node kernel skip jos ostaje iz working kopije i nije genericki
 installer za novu single VM.
 Stari v0.2.2 tekst opisuje prethodni release, ovaj README ima prednost.
 
-Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, config persistence tests,
+Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, test-resume-vm-state.sh, config persistence tests,
 test-input-reask.sh (ponovno pitanje umesto prekida), test-config-file.sh (ulazni JSON fajl,
 primeri u examples/).
 Stvarni GCP deploy NIJE testiran. IBM docs PDF145–154 i169–172;
