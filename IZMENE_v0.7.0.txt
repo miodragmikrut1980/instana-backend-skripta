@@ -1009,3 +1009,16 @@ deployment, and the stop did not say what to do with the old one).
 - test-five-node.sh: case 6 (disk loops survive a command that reads stdin;
   resume waits for all nodes).
   test-stanctl-up-recovery.sh: five-node with 3 Ready nodes does not pass.
+
+2026-12-07 — config-generator.html: one paste does the whole setup
+- Asked for after the first five-node run: the paste-in command only wrote
+  the file, always into ~/instana-backend-skripta, so the operator still had
+  to clone, change folders and edit the path by hand.
+- New field "Folder on the control VM" (default ~/instana-backend-skripta).
+  "Copy as paste-in command" and the run lines below it use that folder.
+  Only ~/name or /path with letters, digits, . _ - / is accepted (the path
+  is pasted unquoted so ~ works); anything else disables the copy buttons
+  and says why.
+- New button "Copy full setup (folder + file + plan)": clones the installer
+  (branch of this page) into the folder or updates an existing clone,
+  writes the file with owner-only permissions and runs --dry-run.

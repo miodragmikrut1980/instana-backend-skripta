@@ -300,13 +300,16 @@ pre#preview .x{color:#F08A80;text-decoration:underline wavy #F08A80}
     <button class="primary" id="btnDownload">Download file</button>
     <button id="btnCopy">Copy JSON</button>
     <button id="btnHeredoc">Copy as paste-in command</button>
+    <button id="btnSetup">Copy full setup (folder + file + plan)</button>
     <button id="btnImport">Open a file…</button>
     <input type="file" id="importFile" accept=".json,application/json" class="sr" tabindex="-1">
   </div>
+  <div class="field wide" id="f-dir"><label class="lbl" for="INSTALL_DIR">Folder on the control VM</label><input type="text" class="path" id="INSTALL_DIR" value="~/instana-backend-skripta"><span class="help">Use a new folder for each new deployment: a folder that already records another lab asks what to do with it.</span><span class="msg"></span></div>
   <div class="cmd">
     <span class="lbl">Then on the control VM</span>
     <pre id="runCmd"></pre>
-    <p class="help">“Copy as paste-in command” gives you a block to paste into the VM terminal; it writes the file with owner-only permissions, no upload needed.</p>
+    <p class="help">“Copy as paste-in command” gives you a block to paste into the VM terminal; it writes the file into the folder above with owner-only permissions, no upload needed.</p>
+    <p class="help">“Copy full setup” does everything in one paste: gets the installer into the folder (clones it, or updates an existing clone), writes the file and shows the plan (<code>--dry-run</code>, creates nothing). Then start the real installation with the last line below.</p>
     <p class="help">The installer checks every value again. What is empty or wrong here is asked in the terminal; run without a terminal, it stops and lists exactly what to fill in. Before starting you can still change a value (E) or save the parameters to a new file (S).</p>
   </div>
 </aside>
@@ -502,6 +505,21 @@ function previewHTML(obj, bad){
 }
 function fname(P){ const n = P.VM_NAME || P.NODE0_NAME || P.VM_HOST || P.NODE0_HOST || "lab"; return `instana-config-${n.replace(/[^a-z0-9.-]/gi,"_")}.json`; }
 
+// The installer branch this page belongs to (the paste-in setup clones it).
+const REPO_URL = "https://github.com/miodragmikrut1980/instana-backend-skripta.git";
+const REPO_BRANCH = "five-node";
+// Folder on the control VM: ~/name or an absolute path, shell-safe characters
+// only (it is pasted unquoted so that ~ expands).
+const DIR_RE = /^(~\/|\/)[A-Za-z0-9._\/-]*[A-Za-z0-9._-]$/;
+function installDir(){ return val("INSTALL_DIR"); }
+function dirOk(){ const d = installDir(); return DIR_RE.test(d) && !/(^|\/)\.\.(\/|$)/.test(d); }
+function heredoc(){ const d = installDir(); return `(umask 077; cat > ${d}/${current.name} <<'INSTANA_EOF'\n${json()}INSTANA_EOF\n)\n`; }
+function setupCmd(){
+  const d = installDir();
+  return `mkdir -p "$(dirname ${d})" && { [ -d ${d}/.git ] || git clone -b ${REPO_BRANCH} ${REPO_URL} ${d}; } && cd ${d} && git checkout -q ${REPO_BRANCH} && git pull -q origin ${REPO_BRANCH} && ` +
+    heredoc().replace(/\n$/, "") + ` && ./install.sh --config ${current.name} --dry-run\n`;
+}
+
 let current = null;
 function update(){
   layout();
@@ -518,8 +536,12 @@ function update(){
   const asked = [...res.ask.filter(k => !k.startsWith("DISK_DEV_")).map(label), ...(disks ? [`${disks} disk path${disks>1?"s":""}`] : []), ...(secretsAsked?["the 3 keys and the admin password (hidden input)"]:[])];
   if (asked.length) html += `<div style="margin-top:8px"><span class="ask">The script will ask for:</span> ${asked.map(esc).join(", ")}.</div>`;
   $("status").innerHTML = html;
-  ["btnDownload","btnCopy","btnHeredoc"].forEach(b => $(b).disabled = nb > 0);
-  $("runCmd").textContent = `cd ~/instana-backend-skripta\n./install.sh --config ${current.name} --dry-run   # plan only, creates nothing\n./install.sh --config ${current.name}`;
+  const dmsg = document.querySelector("#f-dir .msg"), dgood = dirOk();
+  $("f-dir").classList.toggle("bad", !dgood);
+  dmsg.textContent = dgood ? "" : "Use ~/folder or /path/folder (letters, digits, . _ - /).";
+  ["btnDownload","btnCopy"].forEach(b => $(b).disabled = nb > 0);
+  ["btnHeredoc","btnSetup"].forEach(b => $(b).disabled = nb > 0 || !dgood);
+  $("runCmd").textContent = `cd ${installDir()}\n./install.sh --config ${current.name} --dry-run   # plan only, creates nothing\n./install.sh --config ${current.name}`;
 }
 
 function toast(t){ const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("on"), 2200); }
@@ -534,7 +556,9 @@ $("btnDownload").onclick = () => {
   a.download = current.name; a.click(); URL.revokeObjectURL(a.href); toast(`Saved ${current.name}`);
 };
 $("btnCopy").onclick = () => copy(json(), "JSON");
-$("btnHeredoc").onclick = () => copy(`(umask 077; cat > ~/instana-backend-skripta/${current.name} <<'INSTANA_EOF'\n${json()}INSTANA_EOF\n)\n`, "Paste-in command");
+$("btnHeredoc").onclick = () => copy(heredoc(), "Paste-in command");
+$("btnSetup").onclick = () => copy(setupCmd(), "Full setup command");
+$("INSTALL_DIR").addEventListener("input", update);
 $("btnImport").onclick = () => $("importFile").click();
 $("importFile").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;

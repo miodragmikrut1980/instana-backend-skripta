@@ -63,9 +63,14 @@ ponudi screen (i instalira ga) da instalacija prezivi prekid SSH veze.
       (fajl je onda samo za vlasnika, 600) ili kroz promenljive okruzenja
       INSTANA_DOWNLOAD_KEY / INSTANA_AGENT_KEY / INSTANA_SALES_KEY /
       INSTANA_ADMIN_PASSWORD.
-   b) Prebaci fajl na VM: dugme "Copy as paste-in command" pa paste u
-      terminal VM-a (upise ~/instana-backend-skripta/instana-config-....json),
-      ili "Download file" pa gcloud compute scp.
+   b) Prebaci fajl na VM. Upisi "Folder on the control VM" (podrazumevano
+      ~/instana-backend-skripta; za novi deployment uzmi nov folder), pa:
+      - "Copy full setup (folder + file + plan)": JEDAN paste u terminal VM-a
+        uradi sve: klonira skriptu u taj folder (ili osvezi postojeci klon),
+        upise fajl (samo za vlasnika) i pokrene plan (--dry-run, nista ne
+        pravi). Posle toga samo: ./install.sh --config instana-config-IME.json
+      - ili "Copy as paste-in command": samo upise fajl u taj folder,
+      - ili "Download file" pa gcloud compute scp.
    c) Pokreni (prvo plan, pa pravo; zameni IME imenom svog fajla):
         ./install.sh --config instana-config-IME.json --dry-run
         ./install.sh --config instana-config-IME.json
