@@ -102,4 +102,30 @@ for topo in five-node three-node; do
 done
 echo "PASS: NODE3/NODE4 are saved only for five-node"
 
+# 5. A folder that records a three-node deployment, new five-node install
+#    (reported 2026-12-07): no "parameters differ" stop; the operator is asked
+#    what to do with the old deployment; "keep" sets its state AND its saved
+#    parameters aside, then the five-node parameters are saved.
+new_case old_three
+( cd "$CASE"; set --; source ./install.sh >/dev/null 2>&1
+  printf '{"schema_version":1,"parameters":{"TOPOLOGY":"three-node","NODE0_NAME":"old-0"}}\n' > .install-config.json
+  printf '%s\n' '{"topology":"three-node","gcp_project":"p-test-1","gcp_zone":"z","deployment_id":"0123456789abcdef0123456789abcdef","deployment_manifest":"{\"NODE0_NAME\":\"old-0\",\"TOPOLOGY\":\"three-node\"}","vm_old-0":"created"}' > .install-state.json
+  prompt_choice() { printf '%s\n' "keep those resources, set the old state file aside and continue with this NEW deployment"; }
+  DRY_RUN=false RESUME=false TOPOLOGY=five-node NODE0_NAME=n0 NODE1_NAME=n1 NODE2_NAME=n2 NODE3_NAME=n3 NODE4_NAME=n4
+  save_parameters
+  echo "SAVED-OK"
+) > "$CASE/out.txt" 2>&1 || true
+OUT="$CASE/out.txt"
+has "SAVED-OK"
+has "This folder already contains .install-state.json from another deployment"
+has "It cannot be resumed as a five-node deployment"
+has "billed"
+if grep -q "The parameters differ" "$OUT"; then fail "old three-node state still stops a new five-node install"; fi
+[[ ! -f "$CASE/.install-state.json" ]] || fail "old state not set aside"
+ls "$CASE"/.install-state.json.*.old >/dev/null 2>&1 || fail "old state backup missing"
+old_cfg=$(ls "$CASE"/.install-config.json.*.old 2>/dev/null | head -1)
+[[ -n "$old_cfg" ]] && jq -e '.parameters.NODE0_NAME == "old-0"' "$old_cfg" >/dev/null || fail "old saved parameters not kept aside"
+jq -e '.parameters.TOPOLOGY == "five-node" and .parameters.NODE4_NAME == "n4"' "$CASE/.install-config.json" >/dev/null || fail "five-node parameters not saved"
+echo "PASS: an old three-node deployment in the folder is asked about (state and parameters set aside), not a dead stop"
+
 echo "All five-node tests passed."

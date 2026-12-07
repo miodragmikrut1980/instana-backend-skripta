@@ -3812,7 +3812,10 @@ handle_existing_state_for_new_deployment() {
     keep*)
       backup="${STATE_FILE}.$(date +%Y%m%d-%H%M%S).old"
       mv "$STATE_FILE" "$backup" || die "Could not move the old state file aside."
-      ok "Old state set aside as $(basename "$backup"). Its GCP resources still exist and can be removed later with the clean-up menu option."
+      # Its saved parameters belong to it too; kept next to it, never lost.
+      [[ ! -f "$CONFIG_FILE" ]] || cp -p "$CONFIG_FILE" "${CONFIG_FILE}.${backup##*.install-state.json.}" ||
+        die "Could not copy the old saved parameters aside."
+      ok "Old state set aside as $(basename "$backup")$([[ -f "$CONFIG_FILE" ]] && echo ", its saved parameters as $(basename "$CONFIG_FILE").${backup##*.install-state.json.}"). Its GCP resources still exist (and are billed) until removed with the clean-up menu option (Clean up a lab)."
       ;;
     *) die "Installation cancelled by the operator. Nothing was created." ;;
   esac

@@ -33,9 +33,29 @@ save_parameters() {
     local original
     original=$(get_state deployment_manifest)
     if [[ -n "$original" && "$original" != "$(jq -cS . <<< "$json")" ]]; then
-      die_with_steps "The parameters differ from the ones this ${TOPOLOGY} deployment was started with; they cannot change during resume (original configuration preserved)." \
-        "Continue the recorded deployment with its saved parameters (choose 'reuse saved parameters'):|./install.sh --resume" \
-        "*Or remove that deployment first and then start a new one: ./install.sh --destroy"
+      # This folder records another deployment (other topology, other names):
+      # a NEW deployment was asked for. The operator decides here, before its
+      # saved parameters are overwritten: resume it (same topology only),
+      # delete its resources, or set its state and parameters aside.
+      if declare -F handle_existing_state_for_new_deployment >/dev/null; then
+        handle_existing_state_for_new_deployment
+        if [[ "${RESUME:-false}" == true ]]; then
+          # Resumed with ITS saved parameters, not the answers just given.
+          [[ "${PARAMS_SOURCE:-}" != import ]] ||
+            die_with_steps "The deployment recorded in this folder can only be resumed with the parameters it was started with; the values from ${INPUT_LABEL:-the input file} cannot change it." \
+              "Continue that deployment without --config (its saved parameters are used):|./install.sh --resume" \
+              "*To install the deployment from the file instead, run it in a new folder, or choose 'set the old state file aside' when asked."
+          for key in "${PARAMETER_KEYS[@]}" $(saved_provider_keys); do
+            printf -v "$key" '%s' "$(jq -r --arg k "$key" '.parameters[$k] // empty' "$CONFIG_FILE")"
+          done
+          log "Resuming the recorded ${TOPOLOGY} deployment with its saved parameters (the answers just given are not used)."
+          return 0
+        fi
+      else
+        die_with_steps "The parameters differ from the ones the ${TOPOLOGY} deployment recorded in this folder was started with (original configuration preserved)." \
+          "Continue the recorded deployment with its saved parameters (choose 'reuse saved parameters'):|./install.sh --resume" \
+          "*Or remove that deployment first and then start a new one: ./install.sh --destroy"
+      fi
     fi
   fi
   temp=$(mktemp "${CONFIG_FILE}.XXXXXX")

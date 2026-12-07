@@ -978,3 +978,17 @@ single-node and three-node; the installer offered only the first two.
 - Not yet verified by a real deployment.
 - Tests: test-five-node.sh; test-dry-run.sh (five-node online and
   air-gapped); examples/five-gcp-online-full.json.
+
+2026-12-07 — new deployment in a folder that records another one
+Why: a five-node install started in a folder that still recorded a
+three-node lab stopped in phase 1 with "The parameters differ from the ones
+this five-node deployment was started with ..." (wrong: it was a new
+deployment, and the stop did not say what to do with the old one).
+- save_parameters no longer stops there: before the saved parameters are
+  overwritten, the operator is asked what to do with the recorded
+  deployment (resume it — same topology only, with ITS saved parameters;
+  delete its resources; or keep them and set its state aside; or cancel).
+- "Set aside" now also keeps its saved parameters next to the state
+  (.install-config.json.<time>.old) and says its GCP resources are billed
+  until removed (Clean up a lab).
+- Test: test-five-node.sh (old three-node state, new five-node install).
