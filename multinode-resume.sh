@@ -100,7 +100,7 @@ resume_stanctl_up() {
   # up, 1 = run stanctl up (no cluster and no stanctl there, or
   # INSTANA_RERUN_STANCTL_UP=yes); anything else stops with HOW TO RESOLVE.
   if [[ "$RESUME" == true && ( "$status" == running || "$status" == failed ) ]]; then
-    resume_after_stanctl_up "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" 3 && return 0
+    resume_after_stanctl_up "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" "$(lab_node_count)" && return 0
   fi
   [[ "$DRY_RUN" == true ]] || save_state stanctl_up_status running
   run_stanctl_up_multi_node "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" "$(lab_node_ips_csv)"

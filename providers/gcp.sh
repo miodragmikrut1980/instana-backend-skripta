@@ -90,9 +90,9 @@ prov_gcp_plan_resource_lines() {
     done
     echo ""
     echo "  Disks to create:"
-    while read -r idx role size mountpoint; do
+    while read -r -u 3 idx role size mountpoint; do
       printf "    %-24s: %4s GB SSD (pd-ssd)  → %s\n" "$(lab_node_name "$idx")-${role}" "$size" "$mountpoint"
-    done < <(lab_disk_layout)
+    done 3< <(lab_disk_layout)
     if [[ "$INSTALL_MODE" == air-gapped ]]; then
       echo ""
       echo "  Note: the nodes still use the internet for Ubuntu packages (apt-get in phase 6);"
@@ -510,10 +510,11 @@ prov_gcp_ensure_vms() {
 prov_gcp_ensure_disks() {
   if is_multi_node; then
     local idx role size mountpoint node
-    while read -r idx role size mountpoint; do
+    # fd 3: gcloud inside resume_disk must not read the remaining layout lines.
+    while read -r -u 3 idx role size mountpoint; do
       node=$(lab_node_name "$idx")
       resume_disk "$node" "${node}-${role}" "$size" "disk-${role}"
-    done < <(lab_disk_layout)
+    done 3< <(lab_disk_layout)
     return
   fi
   case "$INSTALL_TYPE" in

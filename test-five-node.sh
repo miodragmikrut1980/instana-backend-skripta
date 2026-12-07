@@ -128,4 +128,29 @@ old_cfg=$(ls "$CASE"/.install-config.json.*.old 2>/dev/null | head -1)
 jq -e '.parameters.TOPOLOGY == "five-node" and .parameters.NODE4_NAME == "n4"' "$CASE/.install-config.json" >/dev/null || fail "five-node parameters not saved"
 echo "PASS: an old three-node deployment in the folder is asked about (state and parameters set aside), not a dead stop"
 
+# 6. Every data disk is created and mounted, also when the command run for one
+#    disk reads stdin (gcloud compute ssh does). Reported 2026-12-07: only the
+#    first disk (objects on node 0) was mounted; stanctl preflight then found
+#    no data/metrics on node 1 and no analytics on node 3.
+new_case stdin_loops
+( cd "$CASE"; set --; source ./install.sh >/dev/null 2>&1
+  TOPOLOGY=five-node NODE0_NAME=n0 NODE1_NAME=n1 NODE2_NAME=n2 NODE3_NAME=n3 NODE4_NAME=n4
+  resume_disk() { cat > /dev/null; echo "DISK $1 $2 $3 $4"; }
+  printf 'x\ny\n' | prov_gcp_ensure_disks
+) > "$CASE/out.txt" 2>&1 || true
+OUT="$CASE/out.txt"
+diff -u - <(grep '^DISK' "$OUT") <<'EXPECTED' || fail "phase 4 skipped disks when gcloud read stdin"
+DISK n0 n0-objects 1000 disk-objects
+DISK n1 n1-data 500 disk-data
+DISK n1 n1-metrics 1000 disk-metrics
+DISK n3 n3-analytics 1200 disk-analytics
+EXPECTED
+if grep -n 'done < <(lab_disk_layout)' $(ls "$SRC"/*.sh "$SRC"/providers/*.sh | grep -v '/test-'); then
+  fail "a loop over lab_disk_layout reads stdin; a gcloud/ssh call inside it swallows the remaining disks (use read -u 3 ... 3< <(...))"
+fi
+grep -q 'done 3< <(lab_disk_layout)' "$SRC/multinode-online.sh" || fail "phase 9 mount loop does not read the layout on fd 3"
+grep -q 'resume_after_stanctl_up "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" "$(lab_node_count)"' "$SRC/multinode-resume.sh" ||
+  fail "resume after a failed stanctl up must wait for all nodes of the topology (5 for five-node), not a fixed 3"
+echo "PASS: all four data disks are created and mounted even when gcloud ssh reads stdin; resume waits for every node"
+
 echo "All five-node tests passed."

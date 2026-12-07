@@ -259,7 +259,7 @@ echo "PASS: no k3s: normal partial resume"
 run_case three '
   RESUME=true SNAPS="SNAP_READY"
   SNAP_READY="${SNAP_READY/NODES_TOTAL=1/NODES_TOTAL=3}"; SNAP_READY="${SNAP_READY/NODES_READY=1/NODES_READY=3}"
-  NODE0_NAME=node0
+  NODE0_NAME=node0 TOPOLOGY=three-node
   printf "%s\n" "{\"stanctl_up_status\":\"running\"}" > "$STATE_FILE"
   run_stanctl_up_multi_node() { echo FAIL-RERUN; }
   resume_stanctl_up
@@ -271,10 +271,21 @@ echo "PASS: three-node resume after an unrecorded stanctl up: cluster verified, 
 
 run_case three_partial '
   RESUME=true SNAPS="SNAP_READY" INSTANA_READY_WAIT_MIN=0
-  NODE0_NAME=node0
+  NODE0_NAME=node0 TOPOLOGY=three-node
   printf "%s\n" "{\"stanctl_up_status\":\"running\"}" > "$STATE_FILE"
   resume_stanctl_up'
 [[ "$RC" != 0 ]] || fail "three-node with one Ready node must not pass"
 has "nodes Ready 1/1"
 has "HOW TO RESOLVE"
 echo "PASS: three-node needs three Ready nodes"
+
+run_case five_partial '
+  RESUME=true SNAPS="SNAP_READY" INSTANA_READY_WAIT_MIN=0
+  SNAP_READY="${SNAP_READY/NODES_TOTAL=1/NODES_TOTAL=3}"; SNAP_READY="${SNAP_READY/NODES_READY=1/NODES_READY=3}"
+  NODE0_NAME=node0 TOPOLOGY=five-node
+  printf "%s\n" "{\"stanctl_up_status\":\"running\"}" > "$STATE_FILE"
+  resume_stanctl_up'
+[[ "$RC" != 0 ]] || fail "five-node with three Ready nodes must not pass"
+has "nodes Ready 3/3"
+has "HOW TO RESOLVE"
+echo "PASS: five-node needs five Ready nodes"

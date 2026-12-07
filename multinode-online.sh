@@ -106,9 +106,11 @@ main_multi_node() {
   phase_done 8 "Host firewall rules were applied on all nodes."
 
   phase_start 9 "Format only blank data disks, create documented mount paths, persist /etc/fstab entries, and verify mounts."
-  while read -r idx role size mountpoint; do
+  # The layout is read on fd 3: gcloud compute ssh inside resume_mount reads
+  # stdin and would swallow the remaining lines (only the first disk mounted).
+  while read -r -u 3 idx role size mountpoint; do
     resume_mount "$(lab_node_name "$idx")" "disk-${role}" "$mountpoint"
-  done < <(lab_disk_layout)
+  done 3< <(lab_disk_layout)
   lab_checkpoint disks_mounted
   phase_done 9 "All multi-node storage paths are mounted."
 

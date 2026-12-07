@@ -992,3 +992,20 @@ deployment, and the stop did not say what to do with the old one).
   (.install-config.json.<time>.old) and says its GCP resources are billed
   until removed (Clean up a lab).
 - Test: test-five-node.sh (old three-node state, new five-node install).
+
+2026-12-07 — multi-node: every data disk is mounted (first real five-node run)
+- Found in the first five-node run: phase 9 mounted only the first data disk
+  (objects on node 0) and still reported success. The loop read the disk
+  list on stdin, and gcloud compute ssh inside it read the rest of that
+  list. stanctl up then stopped in its preflight: no data/metrics directory
+  on node 1, no analytics directory on node 3 (only the 279 GB boot disk).
+  The disk list is now read on its own file descriptor (fd 3) in phase 9,
+  in phase 4 (disk creation) and in the plan. The bug came with the shared
+  three-node/five-node code on this branch; main (v0.6.1) is not affected.
+- Resume after a failed stanctl up waited for a fixed 3 nodes; it now
+  waits for every node of the topology (5 for five-node).
+- Continue a lab that stopped this way: ./install.sh --resume (phase 9
+  mounts the missing disks, then stanctl up runs again; nothing is recreated).
+- test-five-node.sh: case 6 (disk loops survive a command that reads stdin;
+  resume waits for all nodes).
+  test-stanctl-up-recovery.sh: five-node with 3 Ready nodes does not pass.
