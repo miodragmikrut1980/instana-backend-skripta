@@ -35,17 +35,18 @@ prov_gcp_plan_key_lines() {
   local gb
   if [[ "$1" == head ]]; then
     plan_fact "Where" "${GCP_PROJECT} / ${GCP_ZONE}"
-    if [[ "$TOPOLOGY" == three-node ]]; then
-      plan_fact "VMs" "${NODE0_NAME}, ${NODE1_NAME}, ${NODE2_NAME}" "3 × n2-standard-16, ${UBUNTU_VERSION:-ubuntu}"
+    if is_multi_node; then
+      plan_fact "VMs" "$(lab_nodes | paste -sd, - | sed 's/,/, /g')" "$(lab_machine_summary), ${UBUNTU_VERSION:-ubuntu}"
     else
       plan_fact "VM" "$VM_NAME" "${MACHINE_TYPE:-?}, ${UBUNTU_VERSION:-ubuntu}"
     fi
     return 0
   fi
   # Data disks plus the pd-ssd boot disk of every VM (100 GB; 270 GB per node
-  # in the three-node lab), all billed while they exist.
-  if [[ "$TOPOLOGY" == three-node ]]; then
-    plan_warn "Creates: 3 VMs + 7 disks (4510 GB pd-ssd incl. 3 × 270 GB boot) + firewall rules — billed until removed (./install.sh → Clean up a lab)"
+  # in the three-node and five-node labs), all billed while they exist.
+  if is_multi_node; then
+    local n; n=$(lab_node_count)
+    plan_warn "Creates: ${n} VMs ($(lab_total_vcpus) vCPUs) + $(( n + 4 )) disks ($(( 3700 + n * 270 )) GB pd-ssd incl. ${n} × 270 GB boot) + firewall rules — billed until removed (./install.sh → Clean up a lab)"
   else
     if [[ "$INSTALL_TYPE" == production ]]; then gb=3700; else gb=1200; fi
     plan_warn "Creates: 1 VM + 5 disks ($(( gb + ${BOOT_SIZE_GB:-100} )) GB pd-ssd incl. ${BOOT_SIZE_GB:-100} GB boot), firewall rules if missing — billed until removed (./install.sh → Clean up a lab)"
@@ -54,8 +55,8 @@ prov_gcp_plan_key_lines() {
 
 # Plan block: the VM(s) and the data disks that will be created.
 prov_gcp_plan_resource_lines() {
-  if [[ "$TOPOLOGY" == three-node ]]; then
-    printf "  %-30s %s\n" "Machine type:"      "n2-standard-16 on each node (three-node lab, fixed)"
+  if is_multi_node; then
+    printf "  %-30s %s\n" "Machine type:"      "$(lab_machine_summary) (${TOPOLOGY} lab, fixed)"
   else
     printf "  %-30s %s\n" "Machine type:"      "$MACHINE_TYPE"
   fi
@@ -83,15 +84,15 @@ prov_gcp_plan_resource_lines() {
     esac
   else
     echo ""
-    printf "  %-30s %s\n" "Node 0 (backend):"   "$NODE0_NAME"
-    printf "  %-30s %s\n" "Node 1 (data store):" "$NODE1_NAME"
-    printf "  %-30s %s\n" "Node 2 (other):"      "$NODE2_NAME"
+    local i idx role size mountpoint
+    for (( i = 0; i < $(lab_node_count); i++ )); do
+      printf "  %-30s %s  (%s)\n" "Node ${i} ($(lab_node_role "$i")):" "$(lab_node_name "$i")" "$(lab_machine_type "$i")"
+    done
     echo ""
     echo "  Disks to create:"
-    echo "    ${NODE0_NAME}-objects   : 1000 GB SSD (pd-ssd)  → /mnt/instana/stanctl/objects"
-    echo "    ${NODE1_NAME}-data      :  500 GB SSD (pd-ssd)  → /mnt/instana/stanctl/data"
-    echo "    ${NODE1_NAME}-metrics   : 1000 GB SSD (pd-ssd)  → /mnt/instana/stanctl/metrics"
-    echo "    ${NODE1_NAME}-analytics : 1200 GB SSD (pd-ssd)  → /mnt/instana/stanctl/analytics"
+    while read -r idx role size mountpoint; do
+      printf "    %-24s: %4s GB SSD (pd-ssd)  → %s\n" "$(lab_node_name "$idx")-${role}" "$size" "$mountpoint"
+    done < <(lab_disk_layout)
     if [[ "$INSTALL_MODE" == air-gapped ]]; then
       echo ""
       echo "  Note: the nodes still use the internet for Ubuntu packages (apt-get in phase 6);"
@@ -111,11 +112,11 @@ prov_gcp_resume_state_matches() {
   [[ "$(get_state gcp_project)" == "$GCP_PROJECT" && "$(get_state gcp_zone)" == "$GCP_ZONE" && "$(get_state "vm_${VM_NAME}")" == created ]]
 }
 
-# Three-node lab: firewall tag, boot size and the lab notice.
+# Three-node / five-node lab: firewall tag, boot size and the lab notice.
 prov_gcp_prepare_multi() {
   DEPLOYMENT_TAG="lab-${NODE0_NAME:0:45}"
   BOOT_SIZE_GB=270
-  warn "INTERNAL LAB: 3 x n2-standard-16 (16 CPU/64 GB), 270 GB boot per node, 4 dedicated pd-ssd data disks. Physical isolation and sustained I/O are not certified."
+  warn "INTERNAL LAB: $(lab_machine_summary), 270 GB boot per node, 4 dedicated pd-ssd data disks. Physical isolation and sustained I/O are not certified."
 }
 
 # prov_gcp_validate_param KEY VALUE — format only, never calls gcloud (whether
@@ -481,18 +482,19 @@ gcp_machine_type_for() {
 }
 
 # ── Infrastructure: phases 3-5 ────────────────────────────────────────────────
-# Single-node: shared instana-allow-* rules; three-node: per-deployment
+# Single-node: shared instana-allow-* rules; three-/five-node: per-deployment
 # lab-<node0>-* rules, labels and resume verification (multinode-resume.sh).
 
 # prov_gcp_ensure_vms — phase 3: quota, name collisions, create or verify the VM(s).
 prov_gcp_ensure_vms() {
-  local node
-  if [[ "$TOPOLOGY" == three-node ]]; then
-    check_gcp_quota "$GCP_PROJECT" "$GCP_ZONE" 48
-    [[ "$RESUME" == true ]] || check_duplicate_vms "$GCP_PROJECT" "$GCP_ZONE" "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"
-    for node in "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"; do
-      phase_detail active "Ensuring VM ${node} exists with the expected image and machine type."
-      resume_create_vm "$node" n2-standard-16 "$GCP_ZONE" "$GCP_PROJECT" "$GCP_NETWORK" "$GCP_SUBNET" "$UBUNTU_VERSION"
+  local node i
+  if is_multi_node; then
+    check_gcp_quota "$GCP_PROJECT" "$GCP_ZONE" "$(lab_total_vcpus)"
+    [[ "$RESUME" == true ]] || check_duplicate_vms "$GCP_PROJECT" "$GCP_ZONE" $(lab_nodes)
+    for (( i = 0; i < $(lab_node_count); i++ )); do
+      node=$(lab_node_name "$i")
+      phase_detail active "Ensuring VM ${node} exists with the expected image and machine type ($(lab_machine_type "$i"))."
+      resume_create_vm "$node" "$(lab_machine_type "$i")" "$GCP_ZONE" "$GCP_PROJECT" "$GCP_NETWORK" "$GCP_SUBNET" "$UBUNTU_VERSION"
     done
     return
   fi
@@ -506,11 +508,12 @@ prov_gcp_ensure_vms() {
 # prov_gcp_ensure_disks — phase 4: create or verify and attach the data disks,
 # attached with the device names that prov_gcp_disk_device_path resolves.
 prov_gcp_ensure_disks() {
-  if [[ "$TOPOLOGY" == three-node ]]; then
-    resume_disk "$NODE0_NAME" "${NODE0_NAME}-objects" 1000 disk-objects
-    resume_disk "$NODE1_NAME" "${NODE1_NAME}-data" 500 disk-data
-    resume_disk "$NODE1_NAME" "${NODE1_NAME}-metrics" 1000 disk-metrics
-    resume_disk "$NODE1_NAME" "${NODE1_NAME}-analytics" 1200 disk-analytics
+  if is_multi_node; then
+    local idx role size mountpoint node
+    while read -r idx role size mountpoint; do
+      node=$(lab_node_name "$idx")
+      resume_disk "$node" "${node}-${role}" "$size" "disk-${role}"
+    done < <(lab_disk_layout)
     return
   fi
   case "$INSTALL_TYPE" in
@@ -531,14 +534,14 @@ prov_gcp_ensure_disks() {
 
 # prov_gcp_ensure_firewall — phase 5: VPC ingress rules.
 prov_gcp_ensure_firewall() {
-  if [[ "$TOPOLOGY" == three-node ]]; then
+  if is_multi_node; then
     resume_firewalls
   else
     create_firewall_rules "$GCP_PROJECT" "$GCP_NETWORK"
   fi
 }
 
-# prov_gcp_preflight_multi — before the plan of a new three-node lab: its
+# prov_gcp_preflight_multi — before the plan of a new multi-node lab: its
 # per-deployment firewall rule names must still be free.
 prov_gcp_preflight_multi() {
   local suffix
@@ -616,7 +619,7 @@ create_vm_once() {
   log "Creating VM: ${name} (${machine_type}, zone: ${zone})..."
   local metadata_args=()
   local label_args=()
-  [[ "$TOPOLOGY" == three-node ]] && metadata_args=(--metadata=enable-oslogin=false)
+  is_multi_node && metadata_args=(--metadata=enable-oslogin=false)
   [[ -z "${DEPLOYMENT_ID:-}" ]] || label_args=("--labels=instana-lab-id=$DEPLOYMENT_ID")
   run gcloud compute instances create "$name" \
     --project="$project" \
@@ -806,7 +809,7 @@ create_firewall_rules() {
   ok "Firewall rules configured."
 }
 
-# ── Three-node lab resources (verified on --resume) ──────────────────────────
+# ── Three-node / five-node lab resources (verified on --resume) ──────────────────────────
 lab_firewalls() {
   local name rule suffix sources target
   for suffix in ssh external internal pods; do
@@ -827,7 +830,7 @@ lab_firewalls() {
 }
 
 resume_create_vm() {
-  local node="$1" info inspect_error vm_exists=false
+  local node="$1" machine_type="$2" info inspect_error vm_exists=false
   if [[ "$RESUME" != true ]]; then create_vm "$@"; return; fi
   inspect_error=$(mktemp)
   if info=$(gcloud compute instances describe "$node" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --format=json 2>"$inspect_error"); then
@@ -843,9 +846,9 @@ resume_create_vm() {
     [[ -z "$(get_state "vm_${node}")" ]] || die "Recorded VM disappeared: $node"
     create_vm "$@"; return
   fi
-  jq -e --arg id "$DEPLOYMENT_ID" --arg subnet "$GCP_SUBNET" --arg network "$GCP_NETWORK" \
+  jq -e --arg id "$DEPLOYMENT_ID" --arg subnet "$GCP_SUBNET" --arg network "$GCP_NETWORK" --arg type "$machine_type" \
     '.labels["instana-lab-id"]==$id and .status=="RUNNING" and
-    (.machineType|endswith("/n2-standard-16")) and
+    (.machineType|endswith("/"+$type)) and
     (.networkInterfaces[0].network|endswith("/"+$network)) and
     (.networkInterfaces[0].subnetwork|endswith("/"+$subnet))' <<< "$info" >/dev/null || die "Existing VM mismatch/ownership/status: $node"
   save_state "vm_${node}" created
@@ -1060,7 +1063,7 @@ prov_gcp_destroy_from_state() {
 # ── Clean-up: pick a lab from a list (UX v2) ────────────────────────────────
 # Labs in the project, read-only. Listed are only:
 #  - label groups: VMs, disks and firewall rules carrying the same
-#    instana-lab-id (three-node labs; resources left without their VMs are an
+#    instana-lab-id (three-node and five-node labs; resources left without their VMs are an
 #    "orphaned" entry of their own),
 #  - single-node labs: an unlabelled VM with ALL four installer disks
 #    <vm>-analytics/-metrics/-objects/-data in its zone, each unattached or
@@ -1098,7 +1101,7 @@ gcp_list_labs() {
         | select(($v | length) + ($d | length) + ($f | length) > 0)
         | [ "lab:" + $id,
             (($v + $d) | map(zone) | unique | join(",")),
-            (if ($v | length) > 0 then "three-node lab " + ($v | map(.name) | join(", "))
+            (if ($v | length) > 0 then (({"3":"three-node","5":"five-node"}[$v | length | tostring] // "multi-node") + " lab " + ($v | map(.name) | join(", ")))
              else "orphaned resources of lab " + $id + " (no VM left)" end),
             ($v | map(.name + "@" + zone + ":" + .status + ":" + created) | join(" ")),
             ($d | map(.name + "@" + zone + ":" + (.sizeGb // "0")) | join(" ")),
@@ -1255,11 +1258,11 @@ gcp_destroy_by_vm_name() {
   local project="$1" zone vm confirm vm_found disks fws expected
   echo "  Disks created by this installer are named <vm-name>-analytics/-metrics/-objects/-data." >&2
   hint "The zone is found automatically from the VM name."
-  prompt_required VM_NAME "VM name to clean up (e.g. mikrut-air; for three-node the node0 name, e.g. instana-0)" ""
+  prompt_required VM_NAME "VM name to clean up (e.g. mikrut-air; for three-node or five-node the node0 name, e.g. instana-0)" ""
   vm="$VM_NAME"
   [[ "$vm" != "$(hostname -s 2>/dev/null || true)" ]] ||
     die_with_steps "'${vm}' is this control machine; the clean-up never deletes it." "*Choose the VM of the lab to remove:|./install.sh"
-  local base="${vm%-0}"   # three-node: instana-0 -> also instana-1, instana-2
+  local base="${vm%-0}"   # multi-node: instana-0 -> also instana-1 ... instana-9
 
   log "Searching project ${project} (all zones) for resources of '${vm}'..."
   local zones

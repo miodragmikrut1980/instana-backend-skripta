@@ -100,7 +100,7 @@ run() {
 #    machine, its disks, or a VM whose installer-like disk belongs to another VM.
 run preview $'\n1' --dry-run
 [[ "$RC" == 0 ]] || fail "preview exit $RC"
-has "1) three-node lab instana-0, instana-1  (zone europe-west6-b, europe-west6-c)"
+has "1) multi-node lab instana-0, instana-1  (zone europe-west6-b, europe-west6-c)"
 has "2) orphaned resources of lab gone1 (no VM left)  (zone europe-west6-a)"
 has "3) single-node lab mikrut-air  (zone europe-west6-b)"
 hasnt "single-node lab web"; hasnt "lab ctl"
@@ -146,7 +146,7 @@ rm -f "$TEST_ROOT/fail-instana-1"
 [[ "$RC" != 0 ]] || fail "an incomplete clean-up must exit non-zero"
 has "VM instana-1 was NOT deleted."
 has "disk instana-1-data (europe-west6-c): not tried, VM instana-1 still exists"
-has "Clean-up of three-node lab instana-0, instana-1 is incomplete: 2 resource(s) were NOT deleted"
+has "Clean-up of multi-node lab instana-0, instana-1 is incomplete: 2 resource(s) were NOT deleted"
 if grep -q "disks instana-1-data" "$DEL"; then fail "the disk of a VM that still exists was deleted"; fi
 grep -qx "instances instana-0@europe-west6-b" "$DEL" || fail "the other VM is still deleted"
 echo "PASS: a partial failure ends with a NOT deleted table and a non-zero exit"

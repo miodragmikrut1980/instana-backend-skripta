@@ -953,3 +953,28 @@ found six serious problems; they are fixed here, each with a test.
 - Tests: test-security-fixes.sh (keys, no key on a command line, dry-run
   report, backend version guard, UFW SSH ports); test-destroy.sh (gcloud
   error keeps the state file); test-start-flow.sh (screen detach).
+
+2026-12-07 — five-node topology on new GCP VMs (branch five-node)
+Why: IBM Self-Hosted Standard Edition supports a five-node cluster besides
+single-node and three-node; the installer offered only the first two.
+- New topology "five-node" (menu, plan, --config, config-generator.html),
+  production only, new GCP VMs only. Existing hosts (PROVIDER ssh) refuse it
+  with the reason (single-node and three-node there as before).
+- Layout from the IBM five-node docs: instana-0 backend + objects disk,
+  instana-1 data store + data and metrics disks (n2-standard-16, 12/48),
+  instana-2 other, instana-3 clickhouse + analytics disk, instana-4
+  agent-other (n2-standard-8, 8/32 each); 48 vCPUs, 5 x 270 GB boot.
+  The analytics disk goes to instana-3 as in "Preparing for a five-node
+  deployment" and the migration page (one requirements table says node 1).
+- topology.sh: node list, roles, disk layout and machine types for
+  three-node and five-node; the lab orchestration (phases 3-12), GCP VMs,
+  disks, quota check (total vCPUs), UFW (rules from every node IP), stanctl
+  up (all private IPs), kubectl node count, resume and the clean-up list use
+  it. Three-node behaves as before; its plan line now also shows the vCPUs.
+- NODE3_NAME / NODE4_NAME are saved only for five-node, so saved files and
+  the manifest of a running three-node deployment stay unchanged.
+- Clean-up list: a lab with 3 VMs is "three-node lab", with 5 VMs
+  "five-node lab", a partly deleted lab (other VM count) "multi-node lab".
+- Not yet verified by a real deployment.
+- Tests: test-five-node.sh; test-dry-run.sh (five-node online and
+  air-gapped); examples/five-gcp-online-full.json.

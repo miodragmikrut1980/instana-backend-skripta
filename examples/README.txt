@@ -36,6 +36,9 @@ three-gcp-size-large.json
 three-gcp-duplicate-names.json
   NODE1_NAME == NODE2_NAME. Expect: warn + re-ask NODE2_NAME.
 
+five-gcp-online-full.json
+  Five-node on new GCP VMs (node 1 n2-standard-16, nodes 0/2/3/4 n2-standard-8; analytics disk on node 3). Expect: zero prompts until 'Start now?'; plan shows 5 VMs and 48 vCPUs.
+
 three-ssh-full.json
   Existing hosts, three nodes: node 0 objects disk, node 1 data/metrics/analytics disks, no names (the hosts' own names are used). Expect: hosts read over SSH, zero prompts until 'Start now?'; no SSH_SOURCE_CIDR/size/network asked. Set SSH_KEY_PATH to a key that logs in to the hosts first. A real run then asks in the terminal before it changes the hosts.
 

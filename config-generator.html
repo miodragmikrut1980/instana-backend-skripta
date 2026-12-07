@@ -124,11 +124,12 @@ pre#preview .x{color:#F08A80;text-decoration:underline wavy #F08A80}
   <div class="num">2</div>
   <div class="body">
     <h2>Deployment shape</h2>
-    <p class="lead">Three-node always runs the production profile.</p>
+    <p class="lead">Three-node and five-node always run the production profile. Five-node is available for new Google Cloud VMs only.</p>
     <div class="grid">
       <div class="field"><span class="lbl">Topology</span>
         <div class="seg"><label><input type="radio" name="TOPOLOGY" value="single-node" checked><span>Single node</span></label>
-        <label><input type="radio" name="TOPOLOGY" value="three-node"><span>Three nodes</span></label></div></div>
+        <label><input type="radio" name="TOPOLOGY" value="three-node"><span>Three nodes</span></label>
+        <label><input type="radio" name="TOPOLOGY" value="five-node" id="topoFive"><span>Five nodes</span></label></div></div>
       <div class="field"><span class="lbl">Connectivity</span>
         <div class="seg"><label><input type="radio" name="INSTALL_MODE" value="online" checked><span>Online</span></label>
         <label><input type="radio" name="INSTALL_MODE" value="air-gapped"><span>Air-gapped</span></label></div></div>
@@ -199,6 +200,7 @@ pre#preview .x{color:#F08A80;text-decoration:underline wavy #F08A80}
       </div>
     </div>
     <p class="note" id="sizeThree" hidden>Three-node uses a fixed size: 3 × n2-standard-16 (16 vCPU / 64 GB each). There is nothing to choose here.</p>
+    <p class="note" id="sizeFive" hidden>Five-node uses a fixed size: node 1 (data store) n2-standard-16, nodes 0, 2, 3, 4 n2-standard-8 (48 vCPUs in total); the analytics disk goes to node 3 (ClickHouse). There is nothing to choose here.</p>
   </div>
 </section>
 
@@ -352,11 +354,16 @@ const V = {
 };
 
 // ---------- dynamic parts ----------
+// Node name keys of the chosen topology (three-node: 0-2, five-node: 0-4).
+function nodeNameKeys(){
+  const n = {"three-node":3,"five-node":5}[radio("TOPOLOGY")] || 0;
+  return Array.from({length:n}, (_,i) => `NODE${i}_NAME`);
+}
 function renderNames(){
-  const three = radio("TOPOLOGY") === "three-node";
+  const three = radio("TOPOLOGY") !== "single-node";
   const prev = {}; document.querySelectorAll("#names input").forEach(i => prev[i.id] = i.value);
-  const keys = three ? ["NODE0_NAME","NODE1_NAME","NODE2_NAME"] : ["VM_NAME"];
-  const defs = {VM_NAME:"instana-backend",NODE0_NAME:"instana-0",NODE1_NAME:"instana-1",NODE2_NAME:"instana-2"};
+  const keys = three ? nodeNameKeys() : ["VM_NAME"];
+  const defs = {VM_NAME:"instana-backend",NODE0_NAME:"instana-0",NODE1_NAME:"instana-1",NODE2_NAME:"instana-2",NODE3_NAME:"instana-3",NODE4_NAME:"instana-4"};
   $("names").innerHTML = keys.map((k,i) => `<div class="field"><label class="lbl" for="${k}">${three?`Node ${i}`:"VM name"}</label>
     <input type="text" class="code" id="${k}" value="${prev[k] ?? defs[k]}"><span class="msg"></span></div>`).join("");
 }
@@ -374,12 +381,19 @@ function renderHosts(){
 }
 
 function layout(){
-  const prov = radio("PROVIDER"), three = radio("TOPOLOGY") === "three-node", air = radio("INSTALL_MODE") === "air-gapped";
+  // Five-node is created as new GCP VMs only; existing hosts fall back to three nodes.
+  $("topoFive").disabled = radio("PROVIDER") === "ssh";
+  if ($("topoFive").disabled && $("topoFive").checked) {
+    document.querySelector('input[name="TOPOLOGY"][value="three-node"]').checked = true;
+    renderNames(); renderHosts();
+  }
+  const prov = radio("PROVIDER"), three = radio("TOPOLOGY") !== "single-node", air = radio("INSTALL_MODE") === "air-gapped";
+  const five = radio("TOPOLOGY") === "five-node";
   document.querySelectorAll("[data-when]").forEach(s => s.hidden = s.dataset.when !== prov);
   document.querySelectorAll("[data-when-mode]").forEach(s => s.hidden = !air);
   $("f-type").hidden = three;
   $("f-ubuntu").hidden = prov !== "gcp";
-  $("sizeSingle").hidden = three; $("sizeThree").hidden = !three;
+  $("sizeSingle").hidden = three; $("sizeThree").hidden = !three || five; $("sizeFive").hidden = !five;
   $("customSize").hidden = radio("SIZE") !== "custom";
   $("minLbl").textContent = radio("INSTALL_TYPE") === "production" ? "28 vCPU / 112 GB" : "16 vCPU / 64 GB";
   $("tlsFiles").hidden = radio("TLS_MODE") !== "provide custom certificate files";
@@ -393,7 +407,7 @@ function layout(){
 
 // ---------- collect + validate ----------
 function collect(){
-  const prov = radio("PROVIDER"), three = radio("TOPOLOGY") === "three-node";
+  const prov = radio("PROVIDER"), three = radio("TOPOLOGY") !== "single-node";
   const air = radio("INSTALL_MODE") === "air-gapped", build = radio("AIRGAP_SOURCE") === "build";
   const P = {}, checks = []; // checks: [key, value, validatorName]
   const put = (k, v, rule) => { P[k] = v; if (rule) checks.push([k, v, rule]); };
@@ -410,7 +424,7 @@ function collect(){
     put("GCP_NETWORK", val("GCP_NETWORK"), "netname");
     put("GCP_SUBNET", val("GCP_SUBNET"), "netname");
     put("SSH_SOURCE_CIDR", val("SSH_SOURCE_CIDR"), "cidr");
-    (three ? ["NODE0_NAME","NODE1_NAME","NODE2_NAME"] : ["VM_NAME"]).forEach(k => put(k, val(k), "vmname"));
+    (three ? nodeNameKeys() : ["VM_NAME"]).forEach(k => put(k, val(k), "vmname"));
     if (three) put("SIZE", "small");
     else {
       put("SIZE", radio("SIZE"));
@@ -457,7 +471,7 @@ function validate({P, checks, three}){
   }
   // cross-field rules
   const uniq = (keys, msg) => { const seen = {}; keys.forEach(k => { const v = P[k]; if (!v) return; if (seen[v]) bad[k] = msg; seen[v] = 1; }); };
-  if (three && P.PROVIDER === "gcp") uniq(["NODE0_NAME","NODE1_NAME","NODE2_NAME"], "Each node needs its own name");
+  if (three && P.PROVIDER === "gcp") uniq(nodeNameKeys(), "Each node needs its own name");
   if (three && P.PROVIDER === "ssh") uniq(["NODE0_HOST","NODE1_HOST","NODE2_HOST"], "Each node needs its own host");
   if (P.PROVIDER === "ssh") (three ? [0,1,2] : [null]).forEach(n => {
     const p = n === null ? "DISK_DEV_" : `DISK_DEV_NODE${n}_`;

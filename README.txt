@@ -1,4 +1,4 @@
-Instana GCP lab v0.7.0 — UX v2 ("<" goes back, detected defaults, hosts first); install on existing hosts over SSH (PROVIDER ssh); parameters from a JSON file (--config, config-generator.html); provider layer (GCP behind providers/); backend version chosen first; resilient installer
+Instana GCP lab v0.7.0 — five-node (GCP, branch five-node); UX v2 ("<" goes back, detected defaults, hosts first); install on existing hosts over SSH (PROVIDER ssh); parameters from a JSON file (--config, config-generator.html); provider layer (GCP behind providers/); backend version chosen first; resilient installer
 CURRENT: read IZMENE_v0.7.0.txt and IZMENE_v0.6.1.txt first, then the older IZMENE files for details.
 
 QUICK START — POKRETANJE NA UPRAVLJACKOJ VM
@@ -87,6 +87,8 @@ ponudi screen (i instalira ga) da instalacija prezivi prekid SSH veze.
    ili sacuvani odgovori); inace pitanja krecu odmah, uz jedan red sa savetom
    za --config (vidi 6).
    Three-node ne pita velicinu (uvek small, 3x n2-standard-16).
+   Five-node (samo novi GCP VM-ovi) ne pita velicinu: node 1 (data store)
+   n2-standard-16, nodovi 0, 2, 3, 4 n2-standard-8 (ukupno 48 vCPU).
 
 6) TOK PITANJA (UX v2) - NAZAD, PREDLOZI, PLAN:
    - NAZAD: u listama stavka "0) ← back" (kucaj 0). U tekstualnim pitanjima
@@ -259,6 +261,20 @@ external IP node0. DNS nije automatizovan. Instana production install type
 je obavezan za multi, ali ovo je interno LAB okruzenje.
 
 IBM small minimum: 12 CPU/48 GB po nodu. GCP mapping: n2-standard-16
+
+FIVE-NODE LAB (GCP, NOVO NA GRANI five-node; JOS NIJE PROVERENO STVARNIM DEPLOYMENTOM)
+Izaberi five-node (samo za nove GCP VM-ove; za postojece hostove jos nije podrzano).
+Po IBM dokumentaciji (System requirements / Preparing for a five-node deployment):
+  instana-0 backend, UI, acceptori   8 CPU / 32 GB  n2-standard-8   disk objects 1000 GB
+  instana-1 data store              12 CPU / 48 GB  n2-standard-16  diskovi data 500, metrics 1000 GB
+  instana-2 other                    8 CPU / 32 GB  n2-standard-8   (samo boot)
+  instana-3 clickhouse               8 CPU / 32 GB  n2-standard-8   disk analytics 1200 GB
+  instana-4 agent i ostalo           8 CPU / 32 GB  n2-standard-8   (samo boot)
+Samo production; stanctl up --multi-node-enable na node0 sa 5 privatnih IP adresa.
+Isti tok kao three-node: faze 3-12, --resume, brisanje (meni "Clean up a lab").
+Napomena: IBM strana sa zahtevima na jednom mestu stavlja analytics na node 1;
+strane za pripremu i migraciju (i labela clickhouse) stavljaju ga na node 3 —
+skripta prati node 3.
 CPU: IBM zahteva x86-64-v3 (AVX2/BMI2/FMA...); skripta to proverava na svakom nodu u fazi 6. n2-standard (Cascade Lake+) ispunjava; n1/e2 na starijim platformama ne.
 (16 CPU/64 GB po nodu), ukupno 48 CPU/192 GB. Boot SSD270 GB po nodu;
 objects1000 na node0, data500/metrics1000/analytics1200 na node1.
@@ -303,7 +319,7 @@ Single-node kernel skip jos ostaje iz working kopije i nije genericki
 installer za novu single VM.
 Stari v0.2.2 tekst opisuje prethodni release, ovaj README ima prednost.
 
-Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, test-resume-vm-state.sh, test-security-fixes.sh, config persistence tests,
+Testovi: bash syntax, 4 mock dry-run toka, test-airgap-resume.sh, test-airgap-package.sh, test-resume-vm-state.sh, test-security-fixes.sh, test-five-node.sh, config persistence tests,
 test-input-reask.sh (ponovno pitanje umesto prekida), test-config-file.sh (ulazni JSON fajl,
 primeri u examples/).
 Stvarni GCP deploy NIJE testiran. IBM docs PDF145–154 i169–172;

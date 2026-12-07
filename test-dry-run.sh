@@ -117,8 +117,24 @@ run_case() {
       grep -q 'Creates: 1 VM + 5 disks (1300 GB pd-ssd incl. 100 GB boot), firewall rules if missing — billed until removed (./install.sh → Clean up a lab)' output.txt
       grep -q 'Installation Plan: single-node demo, online — Google Cloud' output.txt
     fi
+    if [[ "$name" == five_online || "$name" == five_airgapped ]]; then
+      grep -q 'Installation Plan: five-node production' output.txt
+      grep -q 'Creates: 5 VMs (48 vCPUs) + 9 disks (5050 GB pd-ssd incl. 5 × 270 GB boot) + firewall rules' output.txt
+      test "$(grep -c '\[INFO\].*Creating VM:' output.txt)" -eq 5
+      test "$(grep -c '\[INFO\].*Creating VM: instana-1 (n2-standard-16' output.txt)" -eq 1
+      test "$(grep -c '\[INFO\].*Creating VM: instana-[0234] (n2-standard-8' output.txt)" -eq 4
+      test "$(grep -c '\[INFO\].*Creating disk ' output.txt)" -eq 4
+      grep -q 'Creating disk instana-3-analytics' output.txt
+      grep -q 'Creating disk instana-1-metrics' output.txt
+      if grep -q 'instana-1-analytics' output.txt; then echo "FAIL: $name: analytics must be on node 3" >&2; exit 1; fi
+      test "$(grep -c '\[INFO\].*Formatting and mounting' output.txt)" -eq 4
+      grep -q 'Node 3 (clickhouse):' output.txt
+      grep -q 'Node 4 (agent-other):' output.txt
+      grep -q 'Five-Node Hardware Requirements' output.txt
+      test "$(grep -c 'Configuring UFW firewall on instana-[0-4] (multi-node' output.txt)" -eq 5
+    fi
     if [[ "$name" == multi_online ]]; then
-      grep -q 'Creates: 3 VMs + 7 disks (4510 GB pd-ssd incl. 3 × 270 GB boot) + firewall rules' output.txt
+      grep -q 'Creates: 3 VMs (48 vCPUs) + 7 disks (4510 GB pd-ssd incl. 3 × 270 GB boot) + firewall rules' output.txt
       test "$(grep -c '\[INFO\].*Creating VM:' output.txt)" -eq 3
       test "$(grep -c '\[INFO\].*Creating disk ' output.txt)" -eq 4
       test "$(grep -c '\[INFO\].*Formatting and mounting' output.txt)" -eq 4
@@ -143,6 +159,12 @@ run_case single_airgapped "$AIR_SINGLE"
 
 AIR_MULTI=$'2\n2\n\ninstana-0\ninstana-1\ninstana-2\ninstana.example.com\ntenant0\nunit0\nadmin-secret\ndownload-secret\nagent-secret\nsales-secret\n1\n'"$TEST_ROOT/instana-airgapped.tar.gz"$'\n1\ny'
 run_case multi_airgapped "$AIR_MULTI"
+
+FIVE_ONLINE=$'3\n1\n\ninstana-0\ninstana-1\ninstana-2\ninstana-3\ninstana-4\ninstana.example.com\ntenant0\nunit0\nadmin-secret\ndownload-secret\nagent-secret\nsales-secret\n1\ny'
+run_case five_online "$FIVE_ONLINE"
+
+FIVE_AIR=$'3\n2\n\ninstana-0\ninstana-1\ninstana-2\ninstana-3\ninstana-4\ninstana.example.com\ntenant0\nunit0\nadmin-secret\ndownload-secret\nagent-secret\nsales-secret\n1\n'"$TEST_ROOT/instana-airgapped.tar.gz"$'\n1\ny'
+run_case five_airgapped "$FIVE_AIR"
 
 # Air-gapped selected, no package available: the operator switches to online from the package menu.
 AIR_TO_ONLINE=$'1\n2\n1\n\ninstana-backend\ninstana.example.com\ntenant0\nunit0\nadmin-secret\ndownload-secret\nagent-secret\nsales-secret\n3\n1\ny'

@@ -15,7 +15,7 @@ print_local_access() {
   # detected (GCP external IP, or the existing host's public / external IP);
   # it is asked only when it is not known.
   local nodes=("${VM_NAME:-}")
-  [[ "$TOPOLOGY" != three-node ]] || nodes=("$NODE0_NAME")
+  ! is_multi_node || nodes=("$NODE0_NAME")
   echo
   for node in "${nodes[@]}"; do
     default="$detected"

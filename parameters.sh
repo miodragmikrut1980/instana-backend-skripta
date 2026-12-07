@@ -3,7 +3,7 @@
 CONFIG_LOADED=false
 PARAMETER_KEYS=(TOPOLOGY INSTALL_MODE INSTALL_TYPE UBUNTU_VERSION GCP_PROJECT
   GCP_REGION GCP_ZONE GCP_NETWORK GCP_SUBNET SSH_SOURCE_CIDR VM_NAME
-  NODE0_NAME NODE1_NAME NODE2_NAME VM_CPUS VM_RAM_GB NODE_CPUS NODE_RAM_GB
+  NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME VM_CPUS VM_RAM_GB NODE_CPUS NODE_RAM_GB
   MACHINE_TYPE BASE_DOMAIN TENANT_NAME UNIT_NAME TLS_MODE TLS_CRT_PATH
   TLS_KEY_PATH AIRGAP_ARCHIVE KUBE_USER_ACCESS STANCTL_UP_TIMEOUT)
 
@@ -25,11 +25,15 @@ save_parameters() {
   for key in "${PARAMETER_KEYS[@]}" $(saved_provider_keys); do
     json=$(jq --arg k "$key" --arg v "${!key:-}" '.[$k]=$v' <<< "$json")
   done
-  if [[ "${TOPOLOGY:-}" == three-node && -f "$STATE_FILE" ]]; then
+  # Nodes 3 and 4 exist only in a five-node deployment. Leaving the keys out
+  # otherwise keeps saved files (and the manifest of a running three-node
+  # deployment) exactly as before five-node existed.
+  [[ "${TOPOLOGY:-}" == five-node ]] || json=$(jq 'del(.NODE3_NAME, .NODE4_NAME)' <<< "$json")
+  if [[ ( "${TOPOLOGY:-}" == three-node || "${TOPOLOGY:-}" == five-node ) && -f "$STATE_FILE" ]]; then
     local original
     original=$(get_state deployment_manifest)
     if [[ -n "$original" && "$original" != "$(jq -cS . <<< "$json")" ]]; then
-      die_with_steps "The parameters differ from the ones this three-node deployment was started with; they cannot change during resume (original configuration preserved)." \
+      die_with_steps "The parameters differ from the ones this ${TOPOLOGY} deployment was started with; they cannot change during resume (original configuration preserved)." \
         "Continue the recorded deployment with its saved parameters (choose 'reuse saved parameters'):|./install.sh --resume" \
         "*Or remove that deployment first and then start a new one: ./install.sh --destroy"
     fi
@@ -91,7 +95,7 @@ offer_saved_parameters() {
     printf -v "$key" '%s' "$(jq -r --arg k "$key" '.parameters[$k] // empty' "$CONFIG_FILE")"
   done
   ! declare -F provider_check_saved_params >/dev/null || provider_check_saved_params
-  [[ "$TOPOLOGY" == single-node || "$TOPOLOGY" == three-node ]] || die "Invalid saved topology."
+  [[ "$TOPOLOGY" == single-node || "$TOPOLOGY" == three-node || "$TOPOLOGY" == five-node ]] || die "Invalid saved topology."
   [[ "$INSTALL_MODE" == online || "$INSTALL_MODE" == air-gapped ]] || die "Invalid saved connectivity."
   [[ "$INSTALL_TYPE" == demo || "$INSTALL_TYPE" == production ]] || die "Invalid saved installation type."
   validate_fqdn "$BASE_DOMAIN" || die "Saved base domain is invalid."

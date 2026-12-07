@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Three-node lab (online and air-gapped): verified, resumable orchestration.
+# Three-node and five-node labs (online and air-gapped): verified, resumable
+# orchestration. Node list, disk layout and machine types: topology.sh.
 
 prepare_multinode_lab() {
   if [[ "$RESUME" == true ]]; then
     validate_multinode_resume
   fi
   [[ "$NODE_CPUS" == 12 && "$NODE_RAM_GB" == 48 ]] || die "First lab release supports the small profile only (12 CPU/48 GB minimum per node)."
-  [[ "$NODE0_NAME" != "$NODE1_NAME" && "$NODE0_NAME" != "$NODE2_NAME" && "$NODE1_NAME" != "$NODE2_NAME" ]] || die "Node names must be distinct."
+  local dup
+  dup=$(lab_nodes | sort | uniq -d | head -1)
+  [[ -z "$dup" ]] || die_with_steps "Node name '${dup}' is used for more than one node; every node needs its own name." \
+    "Run the installer again and give each node a different name (E at the plan changes one value):|./install.sh"
   [[ "$RESUME" == true || ! -f "$STATE_FILE" ]] || state_is_only_progress || die "Existing state: use --resume or a NEW deployment folder."
   provider_prepare_multi
   warn "Use a NEW base domain; existing single-node DNS must not be redirected. Public HTTP/TLS endpoints will be reachable."
@@ -47,7 +51,7 @@ lab_root_ssh() {
   [[ "$DRY_RUN" == true ]] && return 0
   pub=$(remote_exec "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" 'cat /root/.ssh/id_rsa.pub')
   [[ "$pub" =~ ^ssh-rsa\ [A-Za-z0-9+/=]+\  ]] || die "Unexpected SSH public key."
-  for node in "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"; do
+  for node in $(lab_nodes); do
     remote_exec "$node" "$GCP_ZONE" "$GCP_PROJECT" "set -e; install -d -m 700 /root/.ssh; touch /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; grep -qxF '$pub' /root/.ssh/authorized_keys || printf '%s\\n' '$pub' >> /root/.ssh/authorized_keys; printf 'PermitRootLogin prohibit-password\\n' > /etc/ssh/sshd_config.d/00-instana-lab.conf; sshd -t; systemctl reload ssh"
     ip=$(get_state "${node}_private_ip")
     known=$(remote_exec "$node" "$GCP_ZONE" "$GCP_PROJECT" 'cat /etc/ssh/ssh_host_ed25519_key.pub')
@@ -58,12 +62,13 @@ lab_root_ssh() {
   lab_checkpoint root_ssh
 }
 
-main_three_node() {
+main_multi_node() {
   initialize_multinode_state
-  local node ip
-  phase_start 3 "Check quota for three nodes and create or verify all VMs. Resume mode validates existing resources instead of recreating them."
+  local node ip idx role size mountpoint word count
+  word=$(lab_node_word); count=$(lab_node_count)
+  phase_start 3 "Check quota for ${word} nodes and create or verify all VMs. Resume mode validates existing resources instead of recreating them."
   provider_ensure_vms
-  phase_done 3 "All three VMs are present and verified."
+  phase_done 3 "All ${count} VMs are present and verified."
 
   phase_start 4 "Create and attach four dedicated SSD data disks using stable device names; existing attachments are verified during resume."
   provider_ensure_disks
@@ -74,7 +79,7 @@ main_three_node() {
   phase_done 5 "GCP firewall rules are present and recorded."
 
   phase_start 6 "Wait for SSH, install required Ubuntu packages, verify CPU instruction flags, record private IPs, and establish verified root SSH between nodes."
-  for node in "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"; do
+  for node in $(lab_nodes); do
     if [[ "$DRY_RUN" == true ]]; then ip=10.128.0.10; else
       ip=$(provider_get_ip "$node" "$GCP_ZONE" "$GCP_PROJECT" private)
       wait_for_ssh "$node" "$GCP_ZONE" "$GCP_PROJECT"
@@ -88,23 +93,22 @@ main_three_node() {
   phase_done 6 "All nodes accept SSH, pass prerequisite checks, and node0 can securely reach every node."
 
   phase_start 7 "Apply Instana kernel settings on every node, reboot one node at a time, and verify boot ID and THP=never before continuing."
-  for node in "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"; do
+  for node in $(lab_nodes); do
     phase_detail active "Applying and verifying kernel settings on ${node}."
     resume_kernel "$node"
   done
   phase_done 7 "Kernel settings and reboots were verified on all nodes."
 
-  phase_start 8 "Configure UFW on every node: retain SSH, permit documented public endpoints, and restrict cluster traffic to the three private node IPs."
-  for node in "$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME"; do
-    configure_ufw_multi_node "$node" "$GCP_ZONE" "$GCP_PROJECT" "$(get_state "${NODE0_NAME}_private_ip")" "$(get_state "${NODE1_NAME}_private_ip")" "$(get_state "${NODE2_NAME}_private_ip")"
+  phase_start 8 "Configure UFW on every node: retain SSH, permit documented public endpoints, and restrict cluster traffic to the ${word} private node IPs."
+  for node in $(lab_nodes); do
+    configure_ufw_multi_node "$node" "$GCP_ZONE" "$GCP_PROJECT" "$(lab_node_ips_csv)"
   done
   phase_done 8 "Host firewall rules were applied on all nodes."
 
   phase_start 9 "Format only blank data disks, create documented mount paths, persist /etc/fstab entries, and verify mounts."
-  resume_mount "$NODE0_NAME" disk-objects /mnt/instana/stanctl/objects
-  resume_mount "$NODE1_NAME" disk-data /mnt/instana/stanctl/data
-  resume_mount "$NODE1_NAME" disk-metrics /mnt/instana/stanctl/metrics
-  resume_mount "$NODE1_NAME" disk-analytics /mnt/instana/stanctl/analytics
+  while read -r idx role size mountpoint; do
+    resume_mount "$(lab_node_name "$idx")" "disk-${role}" "$mountpoint"
+  done < <(lab_disk_layout)
   lab_checkpoint disks_mounted
   phase_done 9 "All multi-node storage paths are mounted."
 
@@ -122,9 +126,9 @@ main_three_node() {
   resume_stanctl_up
   phase_done 11 "$PHASE11_NOTE"
 
-  phase_start 12 "Verify three Ready Kubernetes nodes and Instana workloads, then print local hosts-file instructions for macOS, Linux and Windows."
+  phase_start 12 "Verify ${word} Ready Kubernetes nodes and Instana workloads, then print local hosts-file instructions for macOS, Linux and Windows."
   if [[ "$DRY_RUN" != true ]]; then
-    HEARTBEAT_LABEL="waiting for the three Kubernetes nodes to be Ready" remote_exec "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" 'set -e; kubectl wait --for=condition=Ready nodes --all --timeout=600s; test "$(kubectl get nodes -o name | wc -l)" -eq 3'
+    HEARTBEAT_LABEL="waiting for the ${word} Kubernetes nodes to be Ready" remote_exec "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT" "set -e; kubectl wait --for=condition=Ready nodes --all --timeout=600s; test \"\$(kubectl get nodes -o name | wc -l)\" -eq ${count}"
     post_install_health_check "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT"
     configure_kubectl_user_access "$NODE0_NAME" "$GCP_ZONE" "$GCP_PROJECT"
   fi

@@ -66,7 +66,7 @@ input_one_of() {
 
 input_example() {
   case "$1" in
-    TOPOLOGY) echo '"single-node" or "three-node"' ;;
+    TOPOLOGY) echo '"single-node", "three-node" or "five-node"' ;;
     INSTALL_MODE) echo '"online" or "air-gapped"' ;;
     INSTALL_TYPE) echo '"demo" or "production"' ;;
     UBUNTU_VERSION) echo '"ubuntu-2404-lts-amd64" or "ubuntu-2204-lts"' ;;
@@ -76,7 +76,7 @@ input_example() {
     GCP_NETWORK|GCP_SUBNET|PROVIDER_NETWORK|PROVIDER_SUBNET) echo '"default"' ;;
     SSH_SOURCE_CIDR) echo '"auto" (this machine'"'"'s public IP) or "203.0.113.10/32"' ;;
     VM_NAME) echo '"mikrut-lab"' ;;
-    NODE0_NAME|NODE1_NAME|NODE2_NAME) echo "\"mikrut-node-${1:4:1}\"" ;;
+    NODE0_NAME|NODE1_NAME|NODE2_NAME|NODE3_NAME|NODE4_NAME) echo "\"mikrut-node-${1:4:1}\"" ;;
     SIZE) echo '"minimum", "production" or "custom"' ;;
     KUBE_USER_ACCESS) echo '"no" (default) or "yes"' ;;
     STANCTL_UP_TIMEOUT) echo '"90m" (default), "2h", "1h30m" or whole minutes "120" (30-600)' ;;
@@ -116,7 +116,7 @@ input_purpose() {
     GCP_REGION|GCP_ZONE) echo "where the VMs are created" ;;
     GCP_NETWORK|GCP_SUBNET) echo "the network the VMs attach to" ;;
     SSH_SOURCE_CIDR) echo "who may open SSH to the VMs (firewall rule)" ;;
-    VM_NAME|NODE0_NAME|NODE1_NAME|NODE2_NAME) [[ "$(provider_name)" == ssh ]] && echo "the host's name inside the installer" || echo "the VM name in Google Cloud" ;;
+    VM_NAME|NODE0_NAME|NODE1_NAME|NODE2_NAME|NODE3_NAME|NODE4_NAME) [[ "$(provider_name)" == ssh ]] && echo "the host's name inside the installer" || echo "the VM name in Google Cloud" ;;
     VM_HOST|NODE0_HOST|NODE1_HOST|NODE2_HOST) echo "the existing host to install on" ;;
     SSH_USER|SSH_KEY_PATH|SSH_PORT) echo "logging in to the host(s) over SSH" ;;
     SSH_VIA_PRIVATE) echo "whether the host addresses are private" ;;
@@ -163,7 +163,11 @@ input_suggest_key() {
 input_check() {
   local key="$1" v="$2" min_cpu=16 min_ram=64 region
   case "$key" in
-    TOPOLOGY) input_one_of "$key" "$v" single-node three-node ;;
+    TOPOLOGY)
+      if [[ "$(provider_name)" == ssh && "$v" == five-node ]]; then
+        err "TOPOLOGY five-node is available for new GCP VMs only; existing hosts support single-node and three-node."; return 1
+      fi
+      input_one_of "$key" "$v" single-node three-node five-node ;;
     INSTALL_MODE) input_one_of "$key" "$v" online air-gapped ;;
     INSTALL_TYPE) input_one_of "$key" "$v" demo production ;;
     UBUNTU_VERSION) input_one_of "$key" "$v" ubuntu-2404-lts-amd64 ubuntu-2204-lts ;;
@@ -180,7 +184,7 @@ input_check() {
         { err "GCP_ZONE '${v}' is not in GCP_REGION '${region}' (a zone is its region plus -a, -b or -c, e.g. ${region}-b)."; return 1; } ;;
     SSH_SOURCE_CIDR) [[ "$v" == auto ]] || validate_cidr "$v" ;;
     VM_NAME) validate_vm_name "$v" "$key" ;;
-    NODE0_NAME|NODE1_NAME|NODE2_NAME) validate_node_name "$v" "$key" ;;
+    NODE0_NAME|NODE1_NAME|NODE2_NAME|NODE3_NAME|NODE4_NAME) validate_node_name "$v" "$key" ;;
     VM_CPUS|VM_RAM_GB)
       [[ "$(input_ctx INSTALL_TYPE)" == production ]] && { min_cpu=28; min_ram=112; }
       [[ "$v" =~ ^[0-9]{1,9}$ ]] || { err "${key} '${v}' must be a whole number, e.g. $(input_example "$key")."; return 1; }
@@ -508,10 +512,11 @@ input_applicable_keys() {
     keys+=(UBUNTU_VERSION GCP_PROJECT GCP_REGION GCP_ZONE GCP_NETWORK GCP_SUBNET SSH_SOURCE_CIDR)
     if [[ "$topo" == single-node ]]; then keys+=(VM_NAME SIZE)
     elif [[ "$topo" == three-node ]]; then keys+=(NODE0_NAME NODE1_NAME NODE2_NAME)
+    elif [[ "$topo" == five-node ]]; then keys+=(NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME)
     else
-      local k; for k in VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME SIZE; do [[ -z "${IMPORTED[$k]:-}" ]] || keys+=("$k"); done
+      local k; for k in VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME SIZE; do [[ -z "${IMPORTED[$k]:-}" ]] || keys+=("$k"); done
     fi
-    if [[ "$topo" != three-node && "$size" == custom ]]; then keys+=(VM_CPUS VM_RAM_GB); fi
+    if [[ "$topo" != three-node && "$topo" != five-node && "$size" == custom ]]; then keys+=(VM_CPUS VM_RAM_GB); fi
   fi
   keys+=(BASE_DOMAIN TENANT_NAME UNIT_NAME ADMIN_PASSWORD DOWNLOAD_KEY AGENT_KEY SALES_KEY)
   if [[ "$mode" == air-gapped ]]; then
@@ -612,12 +617,15 @@ input_evaluate() {
   for key in "${!IMPORTED[@]}"; do
     [[ -n "${IMPORTED[$key]}" && "$key" != PROVIDER ]] || continue
     [[ " ${applicable[*]} " == *" $key "* ]] && continue
-    if [[ "$topo" == three-node && "$key" == INSTALL_TYPE ]]; then
-      [[ "${IMPORTED[$key]}" == production ]] || INPUT_ROWS+=("skip|${key}|'${IMPORTED[$key]}' ignored: three-node always uses production")
+    if [[ ( "$topo" == three-node || "$topo" == five-node ) && "$key" == INSTALL_TYPE ]]; then
+      [[ "${IMPORTED[$key]}" == production ]] || INPUT_ROWS+=("skip|${key}|'${IMPORTED[$key]}' ignored: ${topo} always uses production")
       continue
     fi
     if [[ "$topo" == three-node && "$key" == SIZE ]]; then
       [[ "${IMPORTED[$key]}" == small ]] || INPUT_ROWS+=("skip|${key}|'${IMPORTED[$key]}' ignored: three-node uses a fixed size (3 x n2-standard-16)")
+    fi
+    if [[ "$topo" == five-node && "$key" == SIZE ]]; then
+      [[ "${IMPORTED[$key]}" == small ]] || INPUT_ROWS+=("skip|${key}|'${IMPORTED[$key]}' ignored: five-node uses a fixed size (1 x n2-standard-16 + 4 x n2-standard-8)")
       continue
     fi
     INPUT_ROWS+=("skip|${key}|ignored for this deployment ($(input_valid_or_empty TOPOLOGY) $(input_valid_or_empty INSTALL_MODE))")
@@ -824,7 +832,7 @@ input_current_keys() {
     [[ "${SIZE:-}" == custom ]] && keys+=(VM_CPUS VM_RAM_GB)
   else
     keys+=(UBUNTU_VERSION GCP_PROJECT GCP_REGION GCP_ZONE GCP_NETWORK GCP_SUBNET SSH_SOURCE_CIDR)
-    keys+=(NODE0_NAME NODE1_NAME NODE2_NAME)
+    keys+=($(lab_node_vars))
   fi
   keys+=(BASE_DOMAIN TENANT_NAME UNIT_NAME)
   if [[ "$INSTALL_MODE" == air-gapped ]]; then keys+=(AIRGAP_SOURCE AIRGAP_ARCHIVE)
@@ -852,7 +860,7 @@ write_input_file() {
 
 input_export_default_path() {
   local name="${VM_NAME:-}"
-  [[ "${TOPOLOGY:-}" == three-node ]] && name="${NODE0_NAME:-}"
+  is_multi_node && name="${NODE0_NAME:-}"
   printf '%s/instana-config-%s-%s.json' "$SCRIPT_DIR" "${name:-lab}" "$(date +%Y%m%d-%H%M%S)"
 }
 
@@ -892,7 +900,7 @@ export_saved_parameters() {
   done
   local min_cpu=16 min_ram=64
   [[ "$INSTALL_TYPE" == production ]] && { min_cpu=28; min_ram=112; }
-  if [[ "$TOPOLOGY" == three-node ]]; then SIZE=small
+  if [[ "$TOPOLOGY" == three-node || "$TOPOLOGY" == five-node ]]; then SIZE=small
   elif [[ "$VM_CPUS" == "$min_cpu" && "$VM_RAM_GB" == "$min_ram" ]]; then SIZE=minimum
   elif [[ "$VM_CPUS" == 28 && "$VM_RAM_GB" == 112 ]]; then SIZE=production
   else SIZE=custom; fi

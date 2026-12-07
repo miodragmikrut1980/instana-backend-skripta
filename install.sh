@@ -9,6 +9,7 @@
 # Supported topology:
 #   - Single-node  (demo or production)
 #   - Three-node   (production only — as per docs)
+#   - Five-node    (production only — as per docs; GCP)
 #
 # Supported Ubuntu versions (from docs, Table 1):
 #   - Ubuntu 24.04
@@ -28,7 +29,7 @@ readonly REPORT_FILE="${SCRIPT_DIR}/.install-report.txt"
 umask 077
 # The installer is split over several files; a missing one (partial copy,
 # accidental delete) must produce a clear fix instead of a bash source error.
-for _companion in parameters.sh input-config.sh progress.sh multinode-online.sh local-access.sh multinode-resume.sh hardware-input.sh capacity-fallback.sh providers/common.sh providers/gcp.sh providers/ssh.sh; do
+for _companion in parameters.sh input-config.sh topology.sh progress.sh multinode-online.sh local-access.sh multinode-resume.sh hardware-input.sh capacity-fallback.sh providers/common.sh providers/gcp.sh providers/ssh.sh; do
   if [[ ! -f "${SCRIPT_DIR}/${_companion}" ]]; then
     echo "[ERROR] ${_companion} is missing from ${SCRIPT_DIR}; the installer needs all its files side by side." >&2
     echo "  Restore them from git in that folder:   git checkout -- . && git pull origin main" >&2
@@ -39,6 +40,7 @@ done
 unset _companion
 source "${SCRIPT_DIR}/parameters.sh"
 source "${SCRIPT_DIR}/input-config.sh"
+source "${SCRIPT_DIR}/topology.sh"
 readonly LOG_FILE="${SCRIPT_DIR}/install-$(date +%Y%m%d-%H%M%S).log"
 readonly INSTANA_APT_REPO="deb [signed-by=/usr/share/keyrings/instana-archive-keyring.gpg] https://artifact-public.instana.io/artifactory/rel-debian-public-virtual generic main"
 readonly INSTANA_KEYRING_URL="https://artifact-public.instana.io/artifactory/api/security/keypair/public/repositories/rel-debian-public-virtual"
@@ -446,6 +448,29 @@ show_three_node_requirements() {
   echo ""
   echo -e "  ${YELLOW}NOTE: Multi-node requires all 3 nodes on the same private VLAN.${RESET}"
   echo -e "  ${YELLOW}      Passwordless SSH from instana-0 to instana-1 and instana-2 is required.${RESET}"
+  echo ""
+}
+
+# Source: System requirements for a five-node deployment (CPU/memory table,
+# node labels; analytics disk on instana-3 as in "Preparing for a five-node
+# deployment").
+show_five_node_requirements() {
+  echo ""
+  echo -e "${BOLD}╔══════════════════════════════════════════════════════════════╗${RESET}"
+  echo -e "${BOLD}║   Five-Node Hardware Requirements (Official Minimums)        ║${RESET}"
+  echo -e "${BOLD}╚══════════════════════════════════════════════════════════════╝${RESET}"
+  echo -e "  Installation type : production only (multi-node requires production)"
+  echo ""
+  echo -e "  ┌─────────────┬───────────┬────────────┬──────────────────────────────────────────┐"
+  echo -e "  │ Node        │ CPU cores │ Memory(GB) │ Role (node label) and data disk          │"
+  echo -e "  ├─────────────┼───────────┼────────────┼──────────────────────────────────────────┤"
+  echo -e "  │ instana-0   │ 8         │ 32         │ backend, UI, acceptors + objects 1000 GB │"
+  echo -e "  │ instana-1   │ 12        │ 48         │ data store + data 500, metrics 1000 GB   │"
+  echo -e "  │ instana-2   │ 8         │ 32         │ other workloads (root only)              │"
+  echo -e "  │ instana-3   │ 8         │ 32         │ clickhouse + analytics 1200 GB           │"
+  echo -e "  │ instana-4   │ 8         │ 32         │ agent and other workloads (root only)    │"
+  echo -e "  └─────────────┴───────────┴────────────┴──────────────────────────────────────────┘"
+  echo -e "  Optional features (logs, synthetic, EUM, ...) need more on instana-0, -2 and -4 only."
   echo ""
 }
 
@@ -978,7 +1003,7 @@ use_provider_default_name() {
 NAV_ON=0; NAV_BACK=0; NAV_ASKED=0; WIZ_EXIT=done; WIZ_ACTIVE=0
 declare -A WIZ_DONE=()
 WIZ_STEPS=(wiz_ssh_hosts wiz_ssh_login wiz_topology wiz_mode wiz_type wiz_ubuntu wiz_location wiz_cidr
-  wiz_vm_name wiz_node0_name wiz_node1_name wiz_node2_name wiz_size wiz_host_params
+  wiz_vm_name wiz_node0_name wiz_node1_name wiz_node2_name wiz_node3_name wiz_node4_name wiz_size wiz_host_params
   wiz_domain wiz_tenant wiz_unit wiz_admin_password wiz_download_key wiz_agent_key
   wiz_sales_key wiz_airgap wiz_versions wiz_tls wiz_tls_crt wiz_tls_key wiz_kube wiz_stanctl_timeout)
 
@@ -1020,17 +1045,17 @@ wiz_keys() {
 wiz_dependents() {
   local v
   case "$1" in
-    wiz_ssh_hosts) echo INSTALL_TYPE VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME SSH_VIA_PRIVATE done:host_params ;;
+    wiz_ssh_hosts) echo INSTALL_TYPE VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME SSH_VIA_PRIVATE done:host_params ;;
     wiz_ssh_login) echo done:host_params ;;
     wiz_topology)
-      echo INSTALL_TYPE VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME SIZE SIZE_CHOICE VM_CPUS VM_RAM_GB done:host_params
+      echo INSTALL_TYPE VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME SIZE SIZE_CHOICE VM_CPUS VM_RAM_GB done:host_params
       if [[ "$(provider_name)" == ssh ]]; then echo VM_HOST NODE0_HOST NODE1_HOST NODE2_HOST SSH_VIA_PRIVATE done:location; fi ;;
     wiz_type) echo SIZE SIZE_CHOICE VM_CPUS VM_RAM_GB done:host_params ;;
     wiz_mode) echo AIRGAP_ARCHIVE AIRGAP_INSPECTED BACKEND_VERSION STANCTL_CLI_VERSION STANCTL_APT_VERSION \
                    REQUESTED_BACKEND_VERSION REQUESTED_STANCTL_APT_VERSION done:airgap done:versions ;;
     wiz_location)
       echo done:host_params
-      [[ "$(provider_name)" != ssh ]] || echo VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME ;;
+      [[ "$(provider_name)" != ssh ]] || echo VM_NAME NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME NODE4_NAME ;;
     wiz_size) echo VM_CPUS VM_RAM_GB ;;
     wiz_download_key) echo done:versions done:airgap ;;
     wiz_tls) echo TLS_CRT_PATH TLS_KEY_PATH ;;
@@ -1094,9 +1119,13 @@ wiz_topology() {
   local -a topo_hint
   mapfile -t topo_hint < <(provider_text_or topology_hint \
     "single-node: everything on one VM (labs, demos, small setups)." \
-    "three-node: Instana spread over three VMs, IBM 'production' type, needs 3x n2-standard-16.")
-  ASK_DEFAULT=single-node ask_choice TOPOLOGY "Select deployment topology:" \
-    "$(opt_detail single-node "${topo_hint[@]}")" "$(opt_detail three-node "${topo_hint[@]}")"
+    "three-node: Instana spread over three VMs, IBM 'production' type, needs 3x n2-standard-16." \
+    "five-node: Instana spread over five VMs, IBM 'production' type, needs 1x n2-standard-16 + 4x n2-standard-8 (48 vCPUs).")
+  local -a topo_opts=("$(opt_detail single-node "${topo_hint[@]}")" "$(opt_detail three-node "${topo_hint[@]}")")
+  # Five-node is created as new GCP VMs; existing hosts (ssh) support single-
+  # and three-node for now.
+  [[ "$(provider_name)" == ssh ]] || topo_opts+=("$(opt_detail five-node "${topo_hint[@]}")")
+  ASK_DEFAULT=single-node ask_choice TOPOLOGY "Select deployment topology:" "${topo_opts[@]}"
 }
 
 wiz_mode() {
@@ -1112,7 +1141,7 @@ wiz_mode() {
 wiz_type() {
   if [[ "$TOPOLOGY" != "single-node" ]]; then
     INSTALL_TYPE="production"
-    log "Three-node clusters require production installation type (per documentation)."
+    log "Multi-node clusters (${TOPOLOGY}) require production installation type (per documentation)."
     return 0
   fi
   use_imported INSTALL_TYPE && return 0
@@ -1198,7 +1227,7 @@ wiz_host_name() {
   local base="$name"
   while true; do
     dup=false
-    for other in NODE0_NAME NODE1_NAME; do [[ "$other" < "$var" && "${!other:-}" == "$name" ]] && dup=true; done
+    for other in NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME; do [[ "$other" < "$var" && "${!other:-}" == "$name" ]] && dup=true; done
     [[ "$dup" == true ]] || break
     name="${base}-${n}"; (( ++n ))
   done
@@ -1206,19 +1235,25 @@ wiz_host_name() {
   log "${var} = ${name} (the host's own name; E at the plan changes it)"
 }
 
-# wiz_node_name N LABEL — one of the three node names.
+# wiz_node_name N LABEL — one of the node names (three-node: 0-2, five-node: 0-4).
 wiz_node_name() {
   local n="$1" label="$2" var="NODE${1}_NAME"
-  [[ "$TOPOLOGY" == "three-node" ]] || return 0
+  is_multi_node && (( n < $(lab_node_count) )) || return 0
   use_imported "$var" || use_provider_default_name "$var" "default_node${n}_name" && return 0
   wiz_host_name "$var" "default_node${n}_name" && return 0
   [[ "$n" != 0 ]] ||
-    hint "$(provider_text_or node_names_hint "Names of the three new VMs. Node 0 runs the backend and stanctl, node 1 the data stores, node 2 the rest.")"
+    if [[ "$TOPOLOGY" == five-node ]]; then
+      hint "$(provider_text_or node_names_hint "Names of the five new VMs. Node 0 runs the backend and stanctl, node 1 the data stores, node 2 other workloads, node 3 ClickHouse (analytics disk), node 4 agent and other workloads.")"
+    else
+      hint "$(provider_text_or node_names_hint "Names of the three new VMs. Node 0 runs the backend and stanctl, node 1 the data stores, node 2 the rest.")"
+    fi
   prompt_required "$var" "$label" "$(provider_text_or "default_node${n}_name" "instana-${n}")" validate_node_name "$var"
 }
 wiz_node0_name() { wiz_node_name 0 "Node 0 name (instana-0, backend)"; }
 wiz_node1_name() { wiz_node_name 1 "Node 1 name (instana-1, data store)"; }
 wiz_node2_name() { wiz_node_name 2 "Node 2 name (instana-2, other)"; }
+wiz_node3_name() { wiz_node_name 3 "Node 3 name (instana-3, clickhouse)"; }
+wiz_node4_name() { wiz_node_name 4 "Node 4 name (instana-4, agent and other)"; }
 
 # Machine type selection
 wiz_size() { show_hw_requirements_and_pick_machine_type; }
@@ -1407,7 +1442,7 @@ wiz_stanctl_timeout() {
   if [[ "${EDIT_KEY:-}" == STANCTL_UP_TIMEOUT || -n "$from_file" ]]; then
     hint "How long stanctl up waits for Instana to come up: whole minutes 30-600, or 90m, 2h, 1h30m." \
          "stanctl stops waiting after this time even if Instana is still starting, and then reports a failure." \
-         "Larger machines, three-node clusters and newer backends may need longer (a single-node demo took ~63 min on 2026-10-29)." \
+         "Larger machines, three-node and five-node clusters and newer backends may need longer (a single-node demo took ~63 min on 2026-10-29)." \
          "After a timeout the installer checks the cluster anyway (up to ${INSTANA_READY_WAIT_MIN} more minutes) and continues when Core and Unit are Ready." \
          "Saved with the parameters (also for --resume). INSTANA_STANCTL_TIMEOUT in the environment overrides it."
     prompt_required STANCTL_UP_TIMEOUT "stanctl up timeout" "${STANCTL_UP_TIMEOUT:-$STANCTL_UP_TIMEOUT_DEFAULT}" validate_stanctl_timeout "stanctl up timeout"
@@ -2036,12 +2071,18 @@ show_hw_requirements_and_pick_machine_type() {
     MACHINE_TYPE=$(provider_machine_type_for "$VM_CPUS" "$VM_RAM_GB")
 
   else
-    # Three-node lab: one fixed size, nothing to choose (the lab creates
-    # 3x n2-standard-16 and supports only the documented small profile).
-    show_three_node_requirements
-    log "$(provider_text_or three_node_size_note "Three-node lab size is fixed: small profile (12 vCPUs / 48 GB per node, documented minimum) on 3x n2-standard-16.")"
+    # Multi-node lab: one fixed size, nothing to choose (three-node: 3x
+    # n2-standard-16; five-node: node 1 n2-standard-16, the others
+    # n2-standard-8 — the documented small profile, see topology.sh).
+    if [[ "$TOPOLOGY" == five-node ]]; then
+      show_five_node_requirements
+      log "Five-node lab size is fixed: documented profile (node 1: 12 vCPUs / 48 GB on n2-standard-16; nodes 0, 2, 3, 4: 8 vCPUs / 32 GB on n2-standard-8)."
+    else
+      show_three_node_requirements
+      log "$(provider_text_or three_node_size_note "Three-node lab size is fixed: small profile (12 vCPUs / 48 GB per node, documented minimum) on 3x n2-standard-16.")"
+    fi
     if [[ "$PARAMS_SOURCE" == import && -n "${IMPORTED[SIZE]:-}" && "${IMPORTED[SIZE]}" != small ]]; then
-      warn "SIZE '${IMPORTED[SIZE]}' from $(input_source_label) is ignored: three-node uses the fixed small size."
+      warn "SIZE '${IMPORTED[SIZE]}' from $(input_source_label) is ignored: ${TOPOLOGY} uses the fixed small size."
     fi
     SIZE=small
     NODE_CPUS=12; NODE_RAM_GB=48
@@ -2945,8 +2986,9 @@ configure_ufw_single_node() {
 }
 
 configure_ufw_multi_node() {
-  # From docs (Firewall rules — Ubuntu host, three-node):
-  local vm_name="$1" zone="$2" project="$3" node0_ip="$4" node1_ip="$5" node2_ip="$6"
+  # From docs (Firewall rules — Ubuntu host, three-node / five-node): the same
+  # rules from every node's private IP (NODE_IPS comma-separated).
+  local vm_name="$1" zone="$2" project="$3" node_ips="$4" node_ip
   log "Configuring UFW firewall on ${vm_name} (multi-node rules from documentation)..."
 
   remote_exec_dry "$vm_name" "$zone" "$project" "$(ufw_allow_ssh_cmd)"
@@ -2954,7 +2996,7 @@ configure_ufw_multi_node() {
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 443/tcp"
   remote_exec_dry "$vm_name" "$zone" "$project" "ufw allow 8443/tcp"
 
-  for node_ip in "$node0_ip" "$node1_ip" "$node2_ip"; do
+  for node_ip in ${node_ips//,/ }; do
     remote_exec_dry "$vm_name" "$zone" "$project" \
       "ufw allow from ${node_ip} to any port 22 proto tcp"
     remote_exec_dry "$vm_name" "$zone" "$project" \
@@ -3406,7 +3448,7 @@ run_stanctl_up_multi_node() {
     tls_flags="--core-tls-crt=/root/instana.crt --core-tls-key=/root/instana.key"
   fi
 
-  run_stanctl_up "$node0_name" "$zone" "$project" "$tls_flags" 3
+  run_stanctl_up "$node0_name" "$zone" "$project" "$tls_flags" "$(lab_node_count)"
 }
 
 # =============================================================================
@@ -3676,7 +3718,7 @@ validate_new_vm_name() {
 validate_node_name() {
   local value="$1" key="$2" other
   validate_vm_name "$value" "$key" || return 1
-  for other in NODE0_NAME NODE1_NAME; do
+  for other in NODE0_NAME NODE1_NAME NODE2_NAME NODE3_NAME; do
     [[ "$other" < "$key" ]] || continue
     [[ "$(input_ctx "$other")" != "$value" ]] ||
       { err "${key} '${value}' is already used for ${other}; each node needs its own name."; return 1; }
@@ -3686,7 +3728,7 @@ validate_node_name() {
 validate_vm_names() {
   local name
   local names=("${VM_NAME:-}")
-  [[ "$TOPOLOGY" == three-node ]] && names=("$NODE0_NAME" "$NODE1_NAME" "$NODE2_NAME")
+  is_multi_node && mapfile -t names < <(lab_nodes)
   for name in "${names[@]}"; do
     [[ "$name" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
       die "Invalid VM name '$name': use lowercase letters, digits and hyphens, max 63 characters; no dots."
@@ -3744,8 +3786,8 @@ state_is_only_progress() {
   jq -e 'keys | all(startswith("progress_"))' "$STATE_FILE" >/dev/null 2>&1
 }
 
-# A new three-node deployment was requested but this folder already holds a
-# state file. Only a three-node state with a deployment identity can be
+# A new multi-node deployment was requested but this folder already holds a
+# state file. Only a state of the same topology with a deployment identity can be
 # resumed; anything else (a single-node lab, an older layout, a different
 # project/zone) is explained and the operator chooses what to do with it.
 handle_existing_state_for_new_deployment() {
@@ -3756,10 +3798,10 @@ handle_existing_state_for_new_deployment() {
   echo "" >&2
   warn "This folder already contains .install-state.json from another deployment:"
   echo "    project/zone: ${st_project:-?}/${st_zone:-?}   topology: ${st_topology:-unknown}   VMs: ${st_vms:-none recorded}" >&2
-  if [[ "$st_topology" == three-node && "$st_id" =~ ^[a-f0-9]{32}$ ]]; then
-    prompt_yes_no "It is a resumable three-node deployment. Resume it with verified saved state?" Y && { RESUME=true; return 0; }
+  if [[ "$st_topology" == "$TOPOLOGY" && "$st_id" =~ ^[a-f0-9]{32}$ ]]; then
+    prompt_yes_no "It is a resumable ${TOPOLOGY} deployment. Resume it with verified saved state?" Y && { RESUME=true; return 0; }
   else
-    echo "    It cannot be resumed as a three-node deployment (single-node or older state without a deployment identity)." >&2
+    echo "    It cannot be resumed as a ${TOPOLOGY} deployment (another topology, or an older state without a deployment identity)." >&2
   fi
   choice=$(prompt_choice "What do you want to do with it?" \
     "delete the GCP resources of that old deployment first (VM, disks, firewall rules), then rerun" \
@@ -3870,7 +3912,7 @@ ensure_detachable_session() {
   echo "" >&2
   warn "You are not inside a screen/tmux session."
   hint "A dropped connection would kill the installation; screen keeps it running." \
-       "Why this matters: this installer runs 30-40 min for single-node online (longer for three-node and air-gapped) and drives 'stanctl up' on the Instana VM through an SSH" \
+       "Why this matters: this installer runs 30-40 min for single-node online (longer for three-node, five-node and air-gapped) and drives 'stanctl up' on the Instana VM through an SSH" \
        "connection from THIS terminal. If your own connection to this machine drops (Wi-Fi, VPN, laptop sleep), Linux" \
        "closes the terminal and kills everything started from it, including stanctl up in the middle of the installation." \
        "'screen' keeps the installer running on this machine independent of your connection: you can disconnect at any" \
@@ -3960,7 +4002,7 @@ PLAN_DECISION=""
 run_plan_confirmation() {
   while true; do
     provider_validate_config
-    if [[ "$RESUME" == true && "$TOPOLOGY" != three-node ]]; then
+    if [[ "$RESUME" == true ]] && ! is_multi_node; then
       validate_resume
     else
       provider_validate_image
@@ -3975,11 +4017,11 @@ run_plan_confirmation() {
   done
 }
 
-# Three-node only: an older deployment recorded in this folder is resumed or
+# Multi-node only: an older deployment recorded in this folder is resumed or
 # set aside first (an imported file can only start a NEW deployment), then the
 # lab is prepared.
 prepare_topology() {
-  [[ "$TOPOLOGY" == three-node ]] || return 0
+  is_multi_node || return 0
   # Phase 1 has just written its own progress checkpoint into the state file;
   # that is not an existing deployment. Only a state with resources/identity is.
   if [[ -f "$STATE_FILE" && "$RESUME" != true ]] && ! state_is_only_progress; then
@@ -4055,7 +4097,7 @@ main() {
 
   case "$TOPOLOGY" in
     single-node)  main_single_node ;;
-    three-node)   main_three_node ;;
+    three-node|five-node) main_multi_node ;;
     *)            die "Unknown topology: $TOPOLOGY" ;;
   esac
 }

@@ -473,7 +473,7 @@ run_installer "$ANSWERS" --dry-run
 completed
 has "Tip: answers can also come from a file: ./install.sh --config FILE (config-generator.html)"
 hasnt "Where do the answers come from?"
-if grep -A3 "? Select deployment topology:" "$OUT" | grep -q "0) ← back"; then fail "the first question has nothing to go back to"; fi
+if grep -A4 "? Select deployment topology:" "$OUT" | grep -q "0) ← back"; then fail "the first question has nothing to go back to"; fi
 grep -A3 "? Select installation connectivity mode:" "$OUT" | grep -q "0) ← back" || fail "later questions offer 0) ← back"
 new_case menu_enter
 found_here
@@ -482,7 +482,7 @@ completed
 has "? Where do the answers come from?"
 hasnt "Tip: answers can also come from a file"
 hasnt "Path of the JSON file"
-grep -A3 "? Select deployment topology:" "$OUT" | grep -q "0) ← back" || fail "after the menu the first question goes back to it"
+grep -A4 "? Select deployment topology:" "$OUT" | grep -q "0) ← back" || fail "after the menu the first question goes back to it"
 echo "PASS: no source menu when there is nothing to import; with a file Enter = type the answers"
 
 echo "All input-file tests passed."
